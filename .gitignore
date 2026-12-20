@@ -25,3 +25,6 @@ worktrees/
 
 # OMC runtime state
 .omc
+
+# TypeScript build info cache
+*.tsbuildinfo

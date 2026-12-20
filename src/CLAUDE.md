@@ -1,56 +1,57 @@
 [根目录](../CLAUDE.md) > **src**
 
----
-
 # src 模块
 
-## 模块职责
-
-`src/` 是 LED Torrent 项目的源代码根目录。采用分层架构：路由 → 适配器 → 核心 → UI，各模块文档见对应子目录的 CLAUDE.md。
-
----
+`src/` 是 LED Torrent 源代码根目录，按职责分为入口、路由、适配器、核心、UI、工具与样式七个部分，零运行时依赖。
 
 ## 目录结构
 
-```
+```text
 src/
-├── main.ts               # 应用入口，调用 initApp() 启动
-├── vite-env.d.ts         # Vite 环境类型声明
-├── router/               # 路由系统：URL 匹配与事件分发
-│   ├── index.ts          # 路由分发器
-│   └── routes.ts         # 路由配置（含 claim.php 弃种路由）
-├── adapters/             # 站点适配器：各站点业务逻辑
-│   ├── base.ts           # 基类与接口
-│   ├── common.ts         # 通用 Nexus PHP 站点
-│   ├── pter.ts           # 猫站
-│   └── springsunday.ts   # 春天站
-├── core/                 # 核心基础设施
-│   ├── api.ts            # 站点 API 接口
-│   ├── request.ts        # HTTP 请求封装
-│   ├── concurrent.ts     # 并发控制
-│   └── types.ts          # 类型定义
-├── ui/                   # UI 组件（UIManager、UICreator、ButtonAnimator）
-├── utils/                # 纯工具函数（dom、format、url）
-├── styles/               # SCSS 样式
-└── types/                # 类型定义（已废弃，待迁移）
+├── main.ts               # 应用入口：readyState 安全启动与顶层 try/catch
+├── vite-env.d.ts         # Vite 客户端与 ?inline 资源类型声明
+├── router/               # 精确 URL 路由匹配、Shadow DOM 挂载与流程编排
+│   ├── index.ts          # initApp、重入锁、AbortController、领种/弃种编排
+│   └── routes.ts         # RouteConfig、ROUTES、matchRoute、extractUserId
+├── adapters/             # 站点适配器层（模板方法模式）
+│   ├── index.ts          # 显式具名导出
+│   ├── base.ts           # ISiteAdapter、BaseSiteAdapter、DOMHelper、throwIfAborted
+│   ├── common.ts         # 通用 NexusPHP 站点（含安全弃种）
+│   ├── pter.ts           # 猫站（pterclub.net / pterclub.com）
+│   └── springsunday.ts   # 春天站（springsunday.net）
+├── core/                 # 核心基础设施层
+│   ├── index.ts          # 统一导出入口
+│   ├── api.ts            # 各站点强类型 API
+│   ├── request.ts        # fetch 封装、buildURL、assertSameOriginUrl、重试与超时
+│   ├── errors.ts         # HttpError、TimeoutError、ParseError、isAbortError、getErrorMessage
+│   ├── concurrent.ts     # ConcurrentPool、RateLimiter、BatchTaskExecutor
+│   ├── constants.ts      # API_PATHS、SITE_DOMAINS、DEFAULTS
+│   └── types.ts          # 核心数据结构与选项类型
+├── ui/                   # Shadow DOM 隔离 UI 组件层
+│   ├── index.ts          # 统一导出入口
+│   ├── components.ts     # UIManager、UICreator、ButtonAnimator
+│   └── types.ts          # IUIManager、UIStatus、LogLevel、ConfirmOptions、UIPanelElements
+├── utils/                # 纯工具函数（可单测）
+│   ├── index.ts          # 统一导出入口
+│   ├── url.ts            # getvl、isValidNumericId、hasNextPageLink
+│   ├── dom.ts            # checkForNextPage 与 hasNextPageLink 转发导出
+│   └── format.ts         # escapeHtml、formatStatsEntries、getLedMsg
+└── styles/               # Dart Sass 模块化样式（?inline 注入 Shadow DOM）
+    ├── led-torrent.scss  # 入口（@use 汇总 animations 与 components）
+    ├── _variables.scss   # 主题色、背景、边框、阴影、z-index、字体栈变量
+    ├── animations/       # lt- 前缀关键帧动画
+    └── components/       # _container.scss、_button.scss、_message-list.scss
 ```
 
----
+## 启动与主流程
 
-## 入口与启动
+1. **启动 (`src/main.ts`)**：不直接导入 SCSS（样式由 `src/ui/components.ts` 通过 `?inline` 注入 Shadow DOM）；当 `document.readyState === 'loading'` 时等待 `DOMContentLoaded` 后再调用 `initApp()`，顶层包裹 `try/catch`。
+2. **匹配与挂载 (`src/router/index.ts`)**：调用 `matchRoute(href)`（精确比对 `URL.hostname` 与 `pathname`），未命中或页面已存在 `[data-led-torrent-root="true"]` 时直接返回 `null`。
+3. **领种流程**：`runClaimFlow` 校验数字 `userId` → 绑定取消回调 → 调用适配器 `loadUserTorrents` → `handleLedTorrent`（单次并发限流执行）→ 更新进度与统计。
+4. **弃种流程**：`runAbandonFlow` 经过首次面板内确认 → 完整拉取做种列表（失败即中止）→ 拉取认领历史筛选非做种 `claim_id` → 二次面板内确认 → 调用 `commonAdapter.abandonTorrents` 批量执行 `removeClaim`。
 
-**入口**：`main.ts` → `initApp()` → 匹配路由 → 绑定适配器动作
+## 依赖约定
 
-**路由匹配**：按 `ROUTES` 数组顺序，`location.href.includes(pattern)` 命中即返回。
-
-**弃种流程**（claim.php 页面）：`loadUserTorrents`（做种数据）→ 清空 allData → `loadUserTorrentsHistory`（领取记录 claim_id）→ confirm → `handleLedTorrent('removeClaim')`。
-
----
-
-## 变更记录
-
-### 2026-08-17
-
-- 合并 origin/main（v1.8.4 services 架构）到本地 router 架构，保留本地分层设计
-- 修复弃种时 allData 混入可认领种子 ID 的 bug（issue #3）
-- 清理旧架构死代码（src/utils/sites/、utils/api.ts、utils/request.ts 等）
+- 业务层统一从 `@/core`、`@/adapters`、`@/ui`、`@/utils` 入口导入，避免绕过公共契约。
+- 所有 `NodeListOf` 遍历需使用 `Array.from()`（当前 `tsconfig.json` 未启用 `DOM.Iterable`）。
+- 完整 API 文档见 [API.md](../API.md)，各层细节见对应子目录的 `CLAUDE.md`。

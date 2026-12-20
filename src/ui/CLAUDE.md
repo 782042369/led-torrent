@@ -1,317 +1,42 @@
-[根目录](../CLAUDE.md) > **ui**
-
----
+[根目录](../../CLAUDE.md) > [src](../CLAUDE.md) > **ui**
 
 # ui 模块
 
-## 模块职责
-
-`ui/` 模块是 LED Torrent 项目的 UI 组件层，统一管理界面元素的创建、更新和动画效果。该模块提供了一套优雅的组件 API，减少频繁的 DOM 操作，提升用户体验。
-
----
+`src/ui/` 提供基于开放模式 Shadow DOM 隔离的操作面板组件，彻底避免与宿主 PT 站点样式冲突，所有文本渲染均使用 `textContent` / 纯 DOM API，杜绝 `innerHTML` XSS 风险。
 
 ## 目录结构
 
-```
-ui/
-├── index.ts              # 统一导出（11 行）
-└── components.ts         # 组件实现（214 行）
-```
-
----
-
-## 入口与启动
-
-### 组件列表
-
-| 组件               | 职责                             |
-| ------------------ | -------------------------------- |
-| **UIManager**      | UI 管理器，批量更新减少 DOM 操作 |
-| **UICreator**      | UI 元素创建器                    |
-| **ButtonAnimator** | 按钮动画控制器                   |
-
----
-
-## 对外接口
-
-### 1. UIManager 类
-
-**职责**：管理操作面板的 UI 更新，减少频繁 DOM 操作
-
-#### 构造函数
-
-```typescript
-constructor(button: HTMLButtonElement, messageList: HTMLUListElement)
+```text
+src/ui/
+├── index.ts          # 导出 ButtonAnimator、DEFAULT_MAX_LOG_ITEMS、UICreator、UIManager 及类型
+├── components.ts     # UIManager、UICreator、ButtonAnimator 实现
+└── types.ts          # UIStatus、LogLevel、ConfirmOptions、IUIManager、UIPanelElements
 ```
 
-#### 方法
-
-##### `updateButton(text: string)`
-
-更新按钮文本。
-
-```typescript
-ui.updateButton('开始工作...')
-```
-
-##### `updateProgress(current: number, total: number)`
-
-更新进度显示。
-
-```typescript
-ui.updateProgress(10, 100) // 显示 "努力再努力 100 / 10"
-```
-
-##### `addMessage(message: string)`
-
-添加消息到队列（批量更新，减少 DOM 操作）。
-
-**特性**：
-
-- 消息先缓存到内存
-- 100ms 后批量更新到 DOM
-- 自动防抖，避免频繁操作
-
-```typescript
-ui.addMessage('领取成功: 10')
-ui.addMessage('领取失败: 2')
-ui.flush() // 立即刷新所有缓存的消息
-```
-
-##### `flush()`
-
-立即刷新所有缓存的消息。
-
-##### `clearMessages()`
-
-清空消息列表。
-
-##### `showStats(stats: Record<string, number>)`
-
-批量显示统计结果。
-
-```typescript
-ui.showStats({
-  领取成功: 10,
-  领取失败: 2,
-})
-```
-
-##### `setDisabled(disabled: boolean)`
-
-设置按钮禁用状态。
-
----
-
-### 2. UICreator 类
-
-**职责**：快速创建标准 UI 元素
-
-#### 静态方法
-
-##### `createPanel()`
-
-创建操作面板。
-
-**返回**：
-
-```typescript
-{
-  container: HTMLDivElement
-  button: HTMLButtonElement
-  messageList: HTMLUListElement
-}
-```
-
-**使用示例**：
-
-```typescript
-const { container, button, messageList } = UICreator.createPanel()
-
-document.body.appendChild(container)
-```
-
-##### `createMessageItem(text: string)`
-
-创建带文本的消息项。
-
-**返回**：`HTMLLIElement`
-
-```typescript
-const li = UICreator.createMessageItem('操作完成')
-messageList.appendChild(li)
-```
-
----
-
-### 3. ButtonAnimator 类
-
-**职责**：管理按钮的气泡动画效果
-
-#### 静态方法
-
-##### `animate(event: MouseEvent)`
-
-触发按钮动画。
-
-**使用示例**：
-
-```typescript
-button.addEventListener('click', (e) => {
-  ButtonAnimator.animate(e)
-  // 750ms 后动画自动结束
-})
-```
-
-**动画原理**：
-
-1. 移除 `animate` 类（如果存在）
-2. 强制重绘
-3. 添加 `animate` 类
-4. 750ms 后移除类
-
----
-
-## 关键依赖与配置
-
-### 内部依赖
-
-- **无**：纯 UI 组件，不依赖其他模块
-
-### 外部依赖
-
-- **浏览器原生 API**：`document`、`window`
-
----
-
-## 数据模型
-
-### 组件生命周期
-
-```
-UICreator.createPanel()
-      ↓
-创建 container、button、messageList
-      ↓
-UIManager 实例化
-      ↓
-批量操作：addMessage() → 缓存
-      ↓
-flush() → 批量更新 DOM
-```
-
-### 消息队列机制
-
-```typescript
-private messageCache: string[] = []
-private updateTimer: number | null = null
-
-addMessage(message) {
-  messageCache.push(message)
-
-  // 防抖，100ms 后批量更新
-  if (updateTimer !== null) {
-    clearTimeout(updateTimer)
-  }
-
-  updateTimer = setTimeout(() => {
-    flushMessages()
-  }, 100)
-}
-
-flushMessages() {
-  const fragment = document.createDocumentFragment()
-
-  messageCache.forEach((message) => {
-    const li = document.createElement('li')
-    li.textContent = message
-    fragment.appendChild(li)
-  })
-
-  messageList.appendChild(fragment)
-  messageCache = []
-}
-```
-
----
-
-## 测试与质量
-
-### 当前状态
-
-- **无测试覆盖**
-- 建议添加单元测试
-
-### 测试建议
-
-1. **UIManager 测试**
-   - 测试消息队列机制
-   - 测试批量更新逻辑
-   - 测试防抖功能
-
-2. **UICreator 测试**
-   - 测试元素创建
-   - 测试元素结构
-
-3. **ButtonAnimator 测试**
-   - 测试动画类添加和移除
-   - 测试动画时序
-
----
-
-## 常见问题 (FAQ)
-
-### Q1: 如何自定义按钮样式？
-
-**方法**：修改 `styles/` 目录下的 SCSS 文件
-
-```scss
-// styles/_variables.scss
-$button-bg: #ff0081;
-$button-text: #fff;
-```
-
-### Q2: 如何调整消息队列的刷新间隔？
-
-**方法**：修改 `UIManager.addMessage` 中的延迟时间
-
-```typescript
-// 当前：100ms
-this.updateTimer = window.setTimeout(() => {
-  this.flushMessages()
-}, 100)
-
-// 修改为：200ms
-this.updateTimer = window.setTimeout(() => {
-  this.flushMessages()
-}, 200)
-```
-
-### Q3: 如何禁用按钮动画？
-
-**方法**：注释掉动画调用
-
-```typescript
-button.addEventListener('click', (e) => {
-  // ButtonAnimator.animate(e) // 注释掉
-  // ... 其他逻辑
-})
-```
-
----
-
-## 相关文件清单
-
-- `ui/index.ts` - 统一导出（11 行）
-- `ui/components.ts` - 组件实现（214 行）
-
-**总计**：225 行代码
-
----
-
-## 变更记录
-
-### 2026-01-15
-
-- 初始化 ui 模块文档
-- 完成组件接口文档
+## 导出组件
+
+### `UIManager`（实现 `IUIManager`）
+- **构造**：`new UIManager(elements: UIPanelElements, maxLogItems = DEFAULT_MAX_LOG_ITEMS)`（默认上限 `200` 条日志）。
+- **状态机 (`setStatus`)**：支持 `'idle' | 'loading' | 'running' | 'cancelling' | 'success' | 'error' | 'cancelled'`，同步更新 `panel.dataset.status`、`aria-busy`、禁用态及按钮修饰类（`lt-btn--success` / `lt-btn--error`）。
+- **可视化进度 (`updateProgress`)**：安全归一化分子/分母与百分比，更新进度条宽度与 `role="progressbar"` 的 ARIA 属性。
+- **节流合批日志 (`addMessage` / `flush` / `clearMessages`)**：
+  - 达到批量阈值（`30` 条）立即刷新，否则以 `50ms` 节流定时合批刷新（避免 trailing debounce 饥饿）；
+  - 单批超过 `10` 条时关闭逐条入场动画提升性能；
+  - 超出 `maxLogItems` 时裁剪最早日志并在 `lt-log-notice` 显示省略计数；
+  - 仅在用户原本靠近底部（`<= 24px`）时自动滚动。
+- **统计摘要 (`showStats`)**：单次 `DocumentFragment` 渲染 `.lt-stat-badge` 徽章列表（`role="status"`、`aria-live="polite"`）。
+- **取消与面板内确认 (`setOnCancel` / `requestConfirm`)**：
+  - `setOnCancel(null)` 自动隐藏「停止」按钮；
+  - `requestConfirm` 替代原生 `window.confirm()`，若面板处于折叠状态则自动展开，危险操作默认聚焦「取消」，支持 `Escape` 关闭。
+- **生命周期 (`destroy`)**：幂等清理定时器、挂起的确认 Promise、动画定时器与全部事件监听，并移除宿主元素。
+
+### `UICreator`
+- `createPanel()`：创建挂载 `data-led-torrent-root="true"` 的宿主 `div` 与 `open` 模式 `shadowRoot`，通过 `import panelStyles from '@/styles/led-torrent.scss?inline'` 将编译后的 CSS 写入 `<style>` 节点，并构建包含标题栏（清空/折叠按钮）、主/停止按钮、进度区、确认卡片、统计摘要与日志区的完整无障碍面板。
+- `createMessageItem(text, level, animated)`：构建带语义级别样式（`info` / `success` / `warning` / `error`）的日志项。
+
+### `ButtonAnimator`
+- 使用 `WeakMap<HTMLElement, number>` 追踪每个按钮的气泡动画定时器（`750ms`），连点时先取消旧定时器再强制重绘触发 keyframes；提供 `cancel(element)` 供 `destroy()` 清理。
+
+## 测试覆盖
+
+- `tests/ui/components.test.ts`
