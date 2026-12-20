@@ -24,10 +24,10 @@ export class PterSiteAdapter extends BaseSiteAdapter {
     signal?: AbortSignal,
   ): Promise<string> {
     return getNPHPPterUsertorrentlistajax({
-      page,
       userid,
       type: 'seeding',
       do_ajax: 1,
+      ...(page > 0 ? { page } : {}),
     }, signal)
   }
 

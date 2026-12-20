@@ -584,9 +584,9 @@ describe('adapters - PterSiteAdapter (8e10736 防回归)', () => {
     const result = await adapter.loadUserTorrents('55')
 
     expect(fetchMock).toHaveBeenCalledTimes(2)
-    expect(fetchMock.mock.calls[0]?.[0]).toBe('/getusertorrentlist.php?page=0&userid=55&type=seeding&do_ajax=1')
+    expect(fetchMock.mock.calls[0]?.[0]).toBe('/getusertorrentlist.php?do_ajax=1&userid=55&type=seeding')
     expect(fetchMock.mock.calls[0]?.[1]?.headers).toEqual({ 'X-Requested-With': 'XMLHttpRequest' })
-    expect(fetchMock.mock.calls[1]?.[0]).toBe('/getusertorrentlist.php?page=1&userid=55&type=seeding&do_ajax=1')
+    expect(fetchMock.mock.calls[1]?.[0]).toBe('/getusertorrentlist.php?do_ajax=1&userid=55&type=seeding&page=1')
     expect(fetchMock.mock.calls[1]?.[1]?.headers).toEqual({ 'X-Requested-With': 'XMLHttpRequest' })
 
     expect(result).toEqual({

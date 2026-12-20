@@ -148,7 +148,7 @@ export function getNPHPUsertorrentHistory(
  */
 export function getNPHPPterUsertorrentlistajax(
   params: {
-    page: number
+    page?: number
     userid: string
     type: 'seeding'
     do_ajax?: 1
@@ -159,8 +159,10 @@ export function getNPHPPterUsertorrentlistajax(
     method: 'GET',
     headers: AJAX_HEADERS,
     params: {
-      ...params,
       do_ajax: params.do_ajax ?? 1,
+      userid: params.userid,
+      type: params.type,
+      ...(params.page && params.page > 0 ? { page: params.page } : {}),
     },
     responseType: 'text',
     signal,

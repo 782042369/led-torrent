@@ -401,8 +401,10 @@ SSD_ADOPT: "/adopt.php"
       method: "GET",
       headers: AJAX_HEADERS,
       params: {
-        ...params,
-        do_ajax: params.do_ajax ?? 1
+        do_ajax: params.do_ajax ?? 1,
+        userid: params.userid,
+        type: params.type,
+        ...params.page && params.page > 0 ? { page: params.page } : {}
       },
       responseType: "text",
       signal
@@ -922,10 +924,10 @@ async abandonTorrents(claimIds, ui, options) {
     siteName = "猫站";
     async fetchPageData(page, userid, signal) {
       return getNPHPPterUsertorrentlistajax({
-        page,
         userid,
         type: "seeding",
-        do_ajax: 1
+        do_ajax: 1,
+        ...page > 0 ? { page } : {}
       }, signal);
     }
     parsePageData(doc, claimableSet, claimedSet) {

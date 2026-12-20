@@ -256,7 +256,7 @@ describe('router - initApp 端到端集成测试', () => {
     fetchMock.mockImplementation(async (input) => {
       const url = String(input)
       if (url.startsWith('/getusertorrentlist.php')) {
-        expect(url).toContain('do_ajax=1')
+        expect(url).toBe('/getusertorrentlist.php?do_ajax=1&userid=100&type=seeding')
         return createHtmlResponse(`
           <a class="claim-confirm" data-url="/claim.php?action=add&id=51">认领51</a>
           <a class="claim-confirm" data-url="/claim.php?action=add&id=52">认领52</a>
@@ -275,6 +275,32 @@ describe('router - initApp 端到端集成测试', () => {
     expect(claimCalls).toHaveLength(2)
     expect(statsList.textContent).toContain('猫站认领成功:')
     expect(statsList.textContent).toContain('2')
+
+    ui.destroy()
+  })
+
+  it('issue #4 回归：在 pterclub.net/userdetails.php 页面请求正确的猫站做种列表地址', async () => {
+    vi.useFakeTimers()
+
+    fetchMock.mockImplementation(async (input) => {
+      const url = String(input)
+      expect(url).not.toContain('getusertorrentlistajax.php')
+      if (url === '/getusertorrentlist.php?do_ajax=1&userid=100&type=seeding') {
+        return createHtmlResponse(`
+          <a class="claim-confirm" data-url="/claim.php?action=add&id=61">认领61</a>
+        `)
+      }
+      return createJsonResponse({ ret: 0, msg: '猫站认领成功' })
+    })
+
+    const ui = initApp('https://pterclub.net/userdetails.php?id=100')!
+    const { panel, button } = getShadowParts(ui.getHost())
+
+    button.click()
+    await advanceUntil(() => panel.dataset.status === 'success')
+
+    expect(fetchMock.mock.calls[0]?.[0]).toBe('/getusertorrentlist.php?do_ajax=1&userid=100&type=seeding')
+    expect(fetchMock.mock.calls.some(([url]) => String(url).includes('getusertorrentlistajax.php'))).toBe(false)
 
     ui.destroy()
   })

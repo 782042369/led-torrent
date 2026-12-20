@@ -93,16 +93,28 @@ describe('core api', () => {
     expect(init?.method).toBe('GET')
   })
 
-  it('getNPHPPterUsertorrentlistajax 自动附带 do_ajax=1 与 X-Requested-With 头', async () => {
-    fetchMock.mockResolvedValueOnce(new Response('<div>pter list</div>', { status: 200 }))
+  it('getNPHPPterUsertorrentlistajax 首屏省略 page=0 且 do_ajax=1 置前，翻页保留 page', async () => {
+    fetchMock
+      .mockResolvedValueOnce(new Response('<div>pter list p0</div>', { status: 200 }))
+      .mockResolvedValueOnce(new Response('<div>pter list default</div>', { status: 200 }))
+      .mockResolvedValueOnce(new Response('<div>pter list p1</div>', { status: 200 }))
 
-    const html = await getNPHPPterUsertorrentlistajax({ page: 0, userid: '88', type: 'seeding' })
-    expect(html).toBe('<div>pter list</div>')
+    const html0 = await getNPHPPterUsertorrentlistajax({ page: 0, userid: '88', type: 'seeding' })
+    expect(html0).toBe('<div>pter list p0</div>')
+    const [url0, init0] = fetchMock.mock.calls[0]!
+    expect(url0).toBe('/getusertorrentlist.php?do_ajax=1&userid=88&type=seeding')
+    expect(init0?.method).toBe('GET')
+    expect(init0?.headers).toEqual({ 'X-Requested-With': 'XMLHttpRequest' })
 
-    const [url, init] = fetchMock.mock.calls[0]!
-    expect(url).toBe('/getusertorrentlist.php?page=0&userid=88&type=seeding&do_ajax=1')
-    expect(init?.method).toBe('GET')
-    expect(init?.headers).toEqual({ 'X-Requested-With': 'XMLHttpRequest' })
+    const htmlDefault = await getNPHPPterUsertorrentlistajax({ userid: '88', type: 'seeding' })
+    expect(htmlDefault).toBe('<div>pter list default</div>')
+    const [urlDefault] = fetchMock.mock.calls[1]!
+    expect(urlDefault).toBe('/getusertorrentlist.php?do_ajax=1&userid=88&type=seeding')
+
+    const html1 = await getNPHPPterUsertorrentlistajax({ page: 1, userid: '88', type: 'seeding' })
+    expect(html1).toBe('<div>pter list p1</div>')
+    const [url1] = fetchMock.mock.calls[2]!
+    expect(url1).toBe('/getusertorrentlist.php?do_ajax=1&userid=88&type=seeding&page=1')
   })
 
   describe('claimPterTorrent', () => {

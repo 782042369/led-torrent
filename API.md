@@ -73,11 +73,11 @@ params: {
 
 #### `getNPHPPterUsertorrentlistajax(params, signal?: AbortSignal): Promise<string>`
 
-获取猫站用户做种列表 HTML（`GET /getusertorrentlist.php`，`responseType: 'text'`）。默认自动补充 `do_ajax: 1`。
+获取猫站用户做种列表 HTML（`GET /getusertorrentlist.php`，`responseType: 'text'`）。默认自动补充 `do_ajax: 1` 并置于首位；首屏（未传 `page` 或 `page <= 0`）省略 `page` 参数，翻页（`page >= 1`）时附带 `page`。
 
 ```typescript
 params: {
-  page: number
+  page?: number // 缺省或 <= 0 时省略；>= 1 时附带
   userid: string
   type: 'seeding'
   do_ajax?: 1 // 缺省时自动填充为 1
