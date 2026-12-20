@@ -1,3 +1,10 @@
+# [1.9.0](https://github.com/782042369/led-torrent/compare/v1.8.7...v1.9.0) (2026-12-20)
+
+
+### Features
+
+* **concurrent:** add humanized concurrency rhythm, adaptive throttling and speed selector ([db3adb7](https://github.com/782042369/led-torrent/commit/db3adb73c2c7542b8201f938b5e525faf93f4b96))
+
 ## [1.8.7](https://github.com/782042369/led-torrent/compare/v1.8.6...v1.8.7) (2026-12-20)
 
 
