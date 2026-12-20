@@ -28,3 +28,6 @@ worktrees/
 
 # TypeScript build info cache
 *.tsbuildinfo
+
+# Test coverage
+coverage/
