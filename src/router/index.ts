@@ -2,189 +2,257 @@
  * @Author: yanghongxuan
  * @Date: 2026-01-14 23:50:00
  * @LastEditors: yanghongxuan
- * @LastEditTime: 2026-01-14 23:55:00
- * @Description: 路由主入口 - 初始化和分发路由
+ * @LastEditTime: 2026-12-20 00:00:00
+ * @Description: 路由主入口 - 初始化 Shadow DOM 面板、分发适配器与安全执行领种/弃种
  */
 
-import type { TorrentDataIdsType } from '@/core/types'
+import type { ISiteAdapter } from '@/adapters'
+import type { IUIManager } from '@/ui'
 
-import { ButtonAnimator, UICreator } from '@/ui'
-import { getLedMsg, getvl } from '@/utils'
+import { commonAdapter, pterAdapter, springAdapter } from '@/adapters'
+import { getErrorMessage, isAbortError } from '@/core'
+import { ButtonAnimator, UICreator, UIManager } from '@/ui'
+import { isValidNumericId } from '@/utils'
 
-import type { RouteConfig } from './routes'
+import type { RouteAction, RouteConfig } from './routes'
 
-import { ROUTES } from './routes'
+import { extractUserId, matchRoute } from './routes'
 
-// 导入所有适配器函数
-import {
-  handleLedPterTorrent,
-  handleLedSpringsundayTorrent,
-  handleLedTorrent,
-  loadPterUserTorrents,
-  loadSpringsundayUserTorrents,
-  loadUserTorrents,
-  loadUserTorrentsHistory,
-} from '@/adapters'
+export type { RouteAction, RouteConfig, UserIdParam } from './routes'
+export { extractUserId, matchRoute, ROUTES } from './routes'
 
-// 初始化加载状态
-let loading = false
+const ROOT_SELECTOR = '[data-led-torrent-root="true"]'
 
-/**
- * 设置按钮监听器，处理领种/弃种操作
- *
- * @param button - 操作按钮元素
- * @param action - 异步操作函数，执行具体的领种或弃种逻辑
- */
-function setupButtonListener(
-  button: HTMLButtonElement,
-  action: () => Promise<void>,
-) {
-  button.addEventListener('click', async (e: MouseEvent) => {
-    if (loading) {
-      e.preventDefault()
-      return
-    }
-    loading = true
-    ButtonAnimator.animate(e)
-    button.disabled = true
-    button.textContent = '开始工作，为了网站和你自己的电脑速度调的很慢~~~'
+function getClaimAdapter(action: Exclude<RouteAction, 'abandon'>): ISiteAdapter {
+  switch (action) {
+    case 'claimPter':
+      return pterAdapter
+    case 'claimSpring':
+      return springAdapter
+    case 'claim':
+      return commonAdapter
+  }
+}
 
-    try {
-      await action()
-    }
-    catch (error: any) {
-      console.error('Error: ', error)
-      button.textContent = error.message
-    }
-    finally {
-      loading = false
-      button.disabled = false
-    }
+function attachCancelHandler(ui: IUIManager, controller: AbortController): void {
+  ui.setOnCancel(() => {
+    ui.setStatus('cancelling', '正在停止...')
+    controller.abort()
   })
 }
 
-/**
- * 处理不同站点的种子操作（认领、放弃等）
- *
- * @param button - 操作按钮元素，用于显示状态信息
- * @param ulbox - 显示操作消息的列表元素
- * @param userId - 用户ID，用于获取用户相关的种子数据
- * @param action - 操作类型，指定要执行的具体操作
- */
-async function handleTorrentsActions(
-  button: HTMLButtonElement,
-  ulbox: HTMLElement,
+async function runAbandonFlow(
   userId: string,
-  action: 'claim' | 'abandon' | 'claimPter' | 'claimSpring',
-) {
-  const msglist: { [key in string]: number } = {}
-  const ledlist: string[] = []
-  const allData: TorrentDataIdsType = []
+  route: RouteConfig,
+  ui: IUIManager,
+  controller: AbortController,
+): Promise<void> {
+  const { signal } = controller
 
-  // 根据不同的操作调用不同的函数获取种子数据
-  if (action === 'claim' || action === 'abandon') {
-    await loadUserTorrents(userId, allData, ledlist)
-  }
-  else if (action === 'claimPter') {
-    await loadPterUserTorrents(userId, allData, ledlist)
-  }
-  else if (action === 'claimSpring') {
-    await loadSpringsundayUserTorrents(userId, allData, ledlist)
-  }
-
-  if (!allData.length) {
-    button.textContent = `该站点可能不支持领种子。`
-  }
-
-  if (ledlist.length > 0) {
-    msglist['已经认领过'] = ledlist.length
-  }
-  ulbox.innerHTML = getLedMsg(msglist)
-
-  // 根据操作执行相应的处理
-  if (action === 'claim') {
-    await handleLedTorrent(allData, button, msglist, 'addClaim')
-  }
-  else if (action === 'abandon') {
-    // 特殊处理：弃种需要先加载历史数据
-    if (confirm('真的要弃种吗?')) {
-      button.textContent = '获取所有数据，请稍等。'
-      // 弃种操作的是领取记录ID（claim_id），不是上面的可认领种子ID，必须清空防止误弃
-      allData.length = 0
-      await loadUserTorrentsHistory(userId, allData, ledlist)
-      ulbox.innerHTML += `<li>获取所有没在做种且领取状态的数据一共${allData.length}个</li>`
-      if (allData.length) {
-        if (confirm(`目前有${allData.length}个可能不在做种状态，真的要放弃领种吗?`)) {
-          await handleLedTorrent(allData, button, msglist, 'removeClaim')
-        }
-        else {
-          loading = false
-        }
-      }
-    }
-    else {
-      loading = false
-    }
-  }
-  else if (action === 'claimPter') {
-    await handleLedPterTorrent(allData, button, msglist)
-  }
-  else if (action === 'claimSpring') {
-    await handleLedSpringsundayTorrent(allData, button, msglist)
+  const startConfirmed = await ui.requestConfirm({
+    title: '确认执行一键弃种？',
+    message: '将先扫描当前做种列表，再对比认领记录筛选未在做种的种子（不会立即弃种）。',
+    confirmText: '开始扫描',
+    cancelText: '取消',
+    danger: true,
+  })
+  if (!startConfirmed) {
+    ui.addMessage('已取消弃种', 'info')
+    ui.flush()
+    ui.setStatus('idle', route.buttonText)
+    return
   }
 
-  button.textContent = `一键操作完毕，刷新查看。`
-  ulbox.innerHTML = getLedMsg(msglist)
-}
+  attachCancelHandler(ui, controller)
 
-/**
- * 匹配当前路由
- *
- * @returns 匹配的路由配置，如果没有匹配则返回 null
- */
-function matchRoute(): RouteConfig | null {
-  const currentUrl = location.href
+  // 严守 82283f4 防回归约束：先拉取当前做种已认领集合，任何错误直接抛出中止，绝不继续弃种
+  ui.setStatus('loading', '正在扫描做种列表...')
+  const seedingResult = await commonAdapter.loadUserTorrents(userId, {
+    signal,
+    onPageProgress: (page) => {
+      ui.updateButton(`正在扫描做种第 ${page} 页...`)
+    },
+  })
+  const seedingClaimedSet = new Set(seedingResult.claimedIds)
+  ui.addMessage(
+    `做种列表扫描完成：已认领 ${seedingClaimedSet.size} 个（共 ${seedingResult.pagesLoaded} 页）`,
+    'info',
+  )
+  ui.flush()
 
-  for (const route of ROUTES) {
-    const patterns = Array.isArray(route.pattern) ? route.pattern : [route.pattern]
+  ui.setStatus('loading', '正在扫描认领记录...')
+  const abandonClaimIds = await commonAdapter.loadAbandonCandidates(userId, seedingClaimedSet, {
+    signal,
+    onPageProgress: (page) => {
+      ui.updateButton(`正在扫描认领记录第 ${page} 页...`)
+    },
+  })
 
-    for (const pattern of patterns) {
-      if (currentUrl.includes(pattern)) {
-        return route
-      }
-    }
+  if (abandonClaimIds.length === 0) {
+    ui.addMessage('没有检测到未在做种的认领记录', 'success')
+    ui.flush()
+    ui.setStatus('success', '无待弃种子')
+    return
   }
 
-  return null
-}
+  ui.addMessage(`检测到 ${abandonClaimIds.length} 个未在做种的认领记录`, 'warning')
+  ui.flush()
 
-/**
- * 初始化应用
- * 创建 UI 并匹配路由，设置对应的事件处理
- */
-export function initApp() {
-  // 使用 UICreator 创建面板
-  const { container: div, button, messageList: ulbox } = UICreator.createPanel()
+  ui.setOnCancel(null)
+  const abandonConfirmed = await ui.requestConfirm({
+    title: '二次确认放弃领种',
+    message: `检测到 ${abandonClaimIds.length} 个未在做种状态的认领记录，确认全部放弃吗？此操作不可撤销。`,
+    confirmText: `确认放弃 (${abandonClaimIds.length})`,
+    cancelText: '取消',
+    danger: true,
+  })
+  if (!abandonConfirmed) {
+    ui.addMessage('已取消弃种', 'info')
+    ui.flush()
+    ui.setStatus('idle', route.buttonText)
+    return
+  }
 
-  // 匹配路由
-  const route = matchRoute()
+  attachCancelHandler(ui, controller)
+  ui.setStatus('running', '正在批量弃种...')
+  const summary = await commonAdapter.abandonTorrents(abandonClaimIds, ui, { signal })
 
-  if (route) {
-    // 设置按钮文本和初始消息
-    button.textContent = route.buttonText
-    if (route.initMessage) {
-      ulbox.innerHTML = route.initMessage
-    }
-
-    // 设置按钮监听器
-    setupButtonListener(button, () =>
-      handleTorrentsActions(button, ulbox, getvl(route.userIdParam), route.action))
+  if (summary.aborted) {
+    ui.addMessage(`已取消弃种（已完成 ${summary.completed} / ${summary.total}）`, 'warning')
+    ui.flush()
+    ui.setStatus('cancelled', '已取消，点击重试')
   }
   else {
-    // 没有匹配的路由，隐藏面板
-    div.style.display = 'none'
+    ui.addMessage(`一键弃种完成（共 ${summary.total} 个）`, 'success')
+    ui.flush()
+    ui.setStatus('success', '操作完成，刷新查看')
+  }
+}
+
+async function runClaimFlow(
+  userId: string,
+  action: Exclude<RouteAction, 'abandon'>,
+  ui: IUIManager,
+  controller: AbortController,
+): Promise<void> {
+  const { signal } = controller
+  const adapter = getClaimAdapter(action)
+
+  attachCancelHandler(ui, controller)
+  ui.setStatus('loading', '正在扫描做种列表...')
+
+  const loadResult = await adapter.loadUserTorrents(userId, {
+    signal,
+    onPageProgress: (page) => {
+      ui.updateButton(`正在扫描第 ${page} 页...`)
+    },
+  })
+
+  ui.addMessage(
+    `扫描完成：可认领 ${loadResult.claimableIds.length} 个，已认领 ${loadResult.claimedIds.length} 个（共 ${loadResult.pagesLoaded} 页）`,
+    'info',
+  )
+  ui.flush()
+
+  if (loadResult.claimableIds.length === 0) {
+    ui.addMessage('没有可认领的种子（或当前站点暂不支持）', 'info')
+    ui.flush()
+    ui.setStatus('success', '无待认领种子')
+    return
   }
 
-  // 将面板添加到页面
-  document.body.appendChild(div)
+  ui.setStatus('running', '正在批量认领...')
+  const summary = await adapter.handleLedTorrent(loadResult.claimableIds, ui, { signal })
+
+  if (summary.aborted) {
+    ui.addMessage(`已取消认领（已完成 ${summary.completed} / ${summary.total}）`, 'warning')
+    ui.flush()
+    ui.setStatus('cancelled', '已取消，点击重试')
+  }
+  else {
+    ui.addMessage(`一键认领完成（共 ${summary.total} 个）`, 'success')
+    ui.flush()
+    ui.setStatus('success', '操作完成，刷新查看')
+  }
+}
+
+/**
+ * 初始化应用：匹配路由、防重复挂载、创建 Shadow DOM 面板并绑定安全操作流
+ */
+export function initApp(href: string = globalThis.location?.href ?? ''): IUIManager | null {
+  const route = matchRoute(href)
+  if (!route) {
+    return null
+  }
+
+  if (!document.body || document.querySelector(ROOT_SELECTOR)) {
+    return null
+  }
+
+  const elements = UICreator.createPanel()
+  const ui = new UIManager(elements)
+  const button = ui.getButton()
+
+  ui.setTitle(route.name)
+  ui.setStatus('idle', route.buttonText)
+
+  if (route.danger) {
+    button.classList.add('lt-btn--danger')
+  }
+
+  if (route.initMessage) {
+    ui.addMessage(route.initMessage, 'info')
+    ui.flush()
+  }
+
+  let running = false
+
+  button.addEventListener('click', async (event: MouseEvent) => {
+    if (running) {
+      event.preventDefault()
+      return
+    }
+
+    ButtonAnimator.animate(event)
+
+    const userId = extractUserId(href, route)
+    if (!isValidNumericId(userId)) {
+      ui.addMessage('未检测到有效的数字用户 ID，无法执行操作', 'error')
+      ui.flush()
+      ui.setStatus('error', '参数无效')
+      return
+    }
+
+    running = true
+    const controller = new AbortController()
+
+    try {
+      if (route.action === 'abandon') {
+        await runAbandonFlow(userId, route, ui, controller)
+      }
+      else {
+        await runClaimFlow(userId, route.action, ui, controller)
+      }
+    }
+    catch (error: unknown) {
+      if (isAbortError(error)) {
+        ui.addMessage('操作已取消', 'warning')
+        ui.flush()
+        ui.setStatus('cancelled', '已取消，点击重试')
+      }
+      else {
+        console.error('[LED Torrent] Action failed:', error)
+        ui.addMessage(`执行失败：${getErrorMessage(error)}`, 'error')
+        ui.flush()
+        ui.setStatus('error', '执行失败，点击重试')
+      }
+    }
+    finally {
+      running = false
+      ui.setOnCancel(null)
+    }
+  })
+
+  document.body.appendChild(ui.getHost())
+  return ui
 }

@@ -2,151 +2,180 @@
  * @Author: yanghongxuan
  * @Date: 2024-12-23 12:50:14
  * @LastEditors: yanghongxuan
- * @LastEditTime: 2026-01-14 23:45:00
+ * @LastEditTime: 2026-12-20 00:00:00
  * @Description: 通用站点适配器（Nexus PHP 标准 PT 站点）
  */
 
-import type { TorrentDataIdsType } from '@/core/types'
+import type { IUIManager } from '@/ui'
 
-import { getNPHPLedTorrent, getNPHPUsertorrentHistory, getNPHPUsertorrentlistajax } from '@/core/api'
-import { checkForNextPage } from '@/utils'
+import {
+  addNPHPClaim,
+  DEFAULTS,
+  getNPHPUsertorrentHistory,
+  getNPHPUsertorrentlistajax,
+  removeNPHPClaim,
+} from '@/core'
+import { hasNextPageLink } from '@/utils'
+
+import type { BatchExecutionOptions, BatchExecutionSummary, LoadOptions } from './base'
+
+import { BaseSiteAdapter, DOMHelper, throwIfAborted } from './base'
+
+function isAbandonButton(button: Element): boolean {
+  const text = button.textContent?.trim() ?? ''
+  return text.includes('弃') || text.includes('棄') || /remove|abandon/i.test(text)
+}
+
+function isClaimButton(button: Element): boolean {
+  const text = button.textContent?.trim() ?? ''
+  if (/remove|abandon/i.test(text)) {
+    return false
+  }
+  return text.includes('领') || text.includes('領') || /claim/i.test(text)
+}
 
 /**
- * 认领、放弃种子（通用站点）
- *
- * @param arr - 种子 ID 数组
- * @param button - 操作按钮元素
- * @param json - 统计对象
- * @param type - 操作类型：'removeClaim' 弃种 / 'addClaim' 领种
+ * 通用 Nexus PHP 站点适配器
+ * 继承 BaseSiteAdapter 获得统一分页与并发限流能力，并独立提供安全的弃种流程
  */
-export async function handleLedTorrent(
-  arr: TorrentDataIdsType,
-  button: HTMLButtonElement,
-  json: { [key in string]: number },
-  type: 'removeClaim' | 'addClaim',
-) {
-  for (let i = 0; i < arr.length; i++) {
-    button.innerHTML = `努力再努力 ${arr.length} / ${i + 1}`
-    try {
-      const data = await getNPHPLedTorrent(arr[i], type)
-      const msg = data.msg || '领种接口返回信息错误'
-      json[msg] = (json[msg] || 0) + 1
+export class CommonSiteAdapter extends BaseSiteAdapter {
+  readonly siteName = '通用站点'
+
+  protected async fetchPageData(
+    page: number,
+    userid: string,
+    signal?: AbortSignal,
+  ): Promise<string> {
+    return getNPHPUsertorrentlistajax({
+      page,
+      userid,
+      type: 'seeding',
+    }, signal)
+  }
+
+  protected parsePageData(
+    doc: Document,
+    claimableSet: Set<string>,
+    claimedSet: Set<string>,
+  ): void {
+    const tdList = Array.from(doc.querySelectorAll('td'))
+    for (const td of tdList) {
+      const buttons = td.querySelectorAll('button')
+      if (buttons.length < 2) {
+        continue
+      }
+
+      const claimButton = buttons[0]
+      const abandonButton = buttons[1]
+      const torrentId = claimButton.getAttribute('data-torrent_id')?.trim()
+        || abandonButton.getAttribute('data-torrent_id')?.trim()
+        || ''
+
+      if (!torrentId) {
+        continue
+      }
+
+      if (isClaimButton(claimButton) && !DOMHelper.isVisible(abandonButton)) {
+        claimableSet.add(torrentId)
+      }
+
+      if (!DOMHelper.isVisible(claimButton) && isAbandonButton(abandonButton)) {
+        claimedSet.add(torrentId)
+      }
     }
-    catch (error) {
-      console.error('handleLedTorrent error: ', error)
+  }
+
+  protected hasNextPage(doc: Document, nextPage: number): boolean {
+    return hasNextPageLink(doc, { page: nextPage }, 'getusertorrentlistajax.php')
+  }
+
+  protected async claimOneTorrent(torrentId: string, signal?: AbortSignal): Promise<string> {
+    const data = await addNPHPClaim(torrentId, signal)
+    return data.msg || (data.ret === 0 ? '领取成功' : '领取失败')
+  }
+
+  /**
+   * 加载待弃种的领取记录 claim_id 列表
+   * 仅当认领记录对应的 torrent_id 不在当前做种集合 seedingClaimedIds 中时才纳入候选，
+   * 且严格只返回 claim_id（绝不混入 torrent_id，严守 82283f4 防回归红线）
+   */
+  async loadAbandonCandidates(
+    uid: string,
+    seedingClaimedIds: ReadonlySet<string>,
+    options?: LoadOptions,
+  ): Promise<string[]> {
+    const signal = options?.signal
+    const maxPages = Math.max(1, Math.floor(options?.maxPages ?? DEFAULTS.MAX_PAGES))
+    const abandonClaimIds = new Set<string>()
+    const parser = new DOMParser()
+
+    let page = 0
+    let pagesLoaded = 0
+    let hasMore = true
+
+    while (hasMore && pagesLoaded < maxPages) {
+      throwIfAborted(signal)
+      options?.onPageProgress?.(page + 1)
+
+      const html = await getNPHPUsertorrentHistory({ page, uid }, signal)
+      throwIfAborted(signal)
+
+      const doc = parser.parseFromString(html, 'text/html')
+      const tdList = Array.from(doc.querySelectorAll('#claim-table td'))
+
+      for (const td of tdList) {
+        const buttons = td.querySelectorAll('button')
+        if (buttons.length < 2) {
+          continue
+        }
+
+        const claimButton = buttons[0]
+        const abandonButton = buttons[1]
+        const torrentId = abandonButton.getAttribute('data-torrent_id')?.trim() ?? ''
+        const claimId = abandonButton.getAttribute('data-claim_id')?.trim() ?? ''
+
+        if (!torrentId || !claimId) {
+          continue
+        }
+
+        if (
+          !DOMHelper.isVisible(claimButton)
+          && isAbandonButton(abandonButton)
+          && !seedingClaimedIds.has(torrentId)
+        ) {
+          abandonClaimIds.add(claimId)
+        }
+      }
+
+      pagesLoaded++
+      hasMore = hasNextPageLink(doc, { uid, page: page + 1 })
+      page++
     }
+
+    return Array.from(abandonClaimIds)
+  }
+
+  /**
+   * 批量并发限流执行弃种操作（参数必须为领取记录 claim_id 列表）
+   */
+  async abandonTorrents(
+    claimIds: readonly string[],
+    ui: IUIManager,
+    options?: BatchExecutionOptions,
+  ): Promise<BatchExecutionSummary> {
+    return this.executeBatch(
+      claimIds,
+      ui,
+      async (claimId, signal) => {
+        const data = await removeNPHPClaim(claimId, signal)
+        return data.msg || (data.ret === 0 ? '放弃成功' : '放弃失败')
+      },
+      options,
+    )
   }
 }
 
 /**
- * 查找历史做种且领种数据（通用站点）
- *
- * @param userid - 用户 ID
- * @param allData - 可认领种子数组（输出）
- * @param ledlist - 已认领种子数组（输出）
+ * 通用站点适配器单例
  */
-export async function loadUserTorrents(
-  userid: string,
-  allData: TorrentDataIdsType,
-  ledlist: string[],
-) {
-  let page = 0
-  let hasMore = true
-  do {
-    const details = await getNPHPUsertorrentlistajax({
-      page,
-      userid,
-      type: 'seeding',
-    })
-    const parser = new DOMParser()
-    const doc = parser.parseFromString(details, 'text/html')
-    const tdList = doc.querySelectorAll('td')
-    tdList.forEach((v) => {
-      const buttons = v.querySelectorAll('button')
-      if (buttons.length > 0) {
-        const {
-          textContent: innerText0,
-          style: { display: display0 },
-        } = buttons[0]
-        const torrent_id = buttons[0].getAttribute('data-torrent_id')!
-        const {
-          textContent: innerText1,
-          style: { display: display1 },
-        } = buttons[1]
-        // 需要认领的种子
-        if (
-          (innerText0?.includes('领') || innerText0?.includes('領'))
-          && display1 === 'none'
-          && torrent_id
-          && !allData.includes(torrent_id)
-        ) {
-          allData.push(torrent_id)
-        }
-        if (
-          display0 === 'none'
-          && (innerText1?.includes('弃') || innerText1?.includes('棄'))
-          && !ledlist.includes(torrent_id)
-        ) {
-          ledlist.push(torrent_id)
-        }
-      }
-    })
-    page++
-    // 在传入的文档中查找下一页链接
-    hasMore = checkForNextPage(
-      doc,
-      `a[href*="getusertorrentlistajax.php?page=${page}"]`,
-    )
-  } while (hasMore)
-}
-
-/**
- * 查找历史领种数据（通用站点 - 用于弃种功能）
- *
- * @param uid - 用户 ID
- * @param allData - 可弃种数组（输出）
- * @param ledlist - 已认领种子数组（输出）
- */
-export async function loadUserTorrentsHistory(
-  uid: string,
-  allData: TorrentDataIdsType,
-  ledlist: string[],
-) {
-  let page = 0
-  let hasMore = true
-  do {
-    const details = await getNPHPUsertorrentHistory({
-      page,
-      uid,
-    })
-    const parser = new DOMParser()
-    const doc = parser.parseFromString(details, 'text/html')
-    const tdList = doc.querySelectorAll('#claim-table td')
-    tdList.forEach((v) => {
-      const buttons = v.querySelectorAll('button')
-      if (buttons.length > 0) {
-        const {
-          style: { display: display0 },
-        } = buttons[0]
-        // 种子ID
-        const torrent_id = buttons[1].getAttribute('data-torrent_id')!
-        // 放弃领种ID
-        const claim_id = buttons[1].getAttribute('data-claim_id')!
-
-        const { textContent: innerText1 } = buttons[1]
-        // 已经认领的种子 但是目前没有在做种的数据 代表可能删除了 所以 可以让用户判断是否删除该领种
-        if (
-          display0 === 'none'
-          && (innerText1?.includes('弃') || innerText1?.includes('棄'))
-          && !ledlist.includes(torrent_id)
-          && !allData.includes(claim_id)
-        ) {
-          allData.push(claim_id)
-        }
-      }
-    })
-    page++
-    // 在传入的文档中查找下一页链接
-    hasMore = checkForNextPage(doc, `a[href*="?uid=${uid}&page=${page}"]`)
-  } while (hasMore)
-}
+export const commonAdapter = new CommonSiteAdapter()

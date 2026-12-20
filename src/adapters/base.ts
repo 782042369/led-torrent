@@ -2,244 +2,272 @@
  * @Author: yanghongxuan
  * @Date: 2026-01-14 23:10:00
  * @LastEditors: yanghongxuan
- * @LastEditTime: 2026-01-14 23:45:00
- * @Description: 站点适配器基类 - 消除重复代码，遵循 DRY 原则
+ * @LastEditTime: 2026-12-20 00:00:00
+ * @Description: 站点适配器基类与公共契约 - 统一分页加载与并发限流批量执行
  */
 
-import type { TorrentDataIdsType } from '@/core/types'
+import type { IUIManager } from '@/ui'
 
-import { BatchTaskExecutor } from '@/core/concurrent'
+import { BatchTaskExecutor, DEFAULTS, getErrorMessage, isAbortError } from '@/core'
 
 /**
- * UI 管理器接口（临时定义，完整版本在 ui/ 目录）
+ * 分页加载选项
  */
-export interface UIManager {
-  updateButton: (text: string) => void
-  updateProgress: (current: number, total: number) => void
-  addMessage: (message: string) => void
-  flush: () => void
-  clearMessages: () => void
-  showStats: (stats: Record<string, number>) => void
-  setDisabled: (disabled: boolean) => void
+export interface LoadOptions {
+  signal?: AbortSignal
+  maxPages?: number
+  onPageProgress?: (page: number) => void
 }
 
 /**
- * 站点适配器接口
- * 所有站点适配器必须实现此接口
+ * 种子列表加载结果
+ */
+export interface LoadTorrentsResult {
+  claimableIds: string[]
+  claimedIds: string[]
+  pagesLoaded: number
+}
+
+/**
+ * 批量任务执行选项
+ */
+export interface BatchExecutionOptions {
+  signal?: AbortSignal
+  maxConcurrency?: number
+  requestsPerMinute?: number
+}
+
+/**
+ * 批量任务执行汇总结果
+ */
+export interface BatchExecutionSummary {
+  stats: Record<string, number>
+  total: number
+  completed: number
+  aborted: boolean
+}
+
+/**
+ * 站点适配器统一接口
  */
 export interface ISiteAdapter {
-  /**
-   * 站点名称
-   */
-  siteName: string
-
-  /**
-   * 加载用户种子数据
-   *
-   * @param userid - 用户 ID
-   * @param allData - 可认领种子数组
-   * @param ledlist - 已认领种子数组
-   */
-  loadUserTorrents: (
-    userid: string,
-    allData: TorrentDataIdsType,
-    ledlist: string[],
-  ) => Promise<void>
-
-  /**
-   * 执行领种操作
-   *
-   * @param arr - 种子 ID 数组
-   * @param ui - UI 管理器
-   * @param stats - 统计对象
-   */
+  readonly siteName: string
+  loadUserTorrents: (userid: string, options?: LoadOptions) => Promise<LoadTorrentsResult>
   handleLedTorrent: (
-    arr: TorrentDataIdsType,
-    ui: UIManager,
-    stats: Record<string, number>,
-  ) => Promise<void>
+    ids: readonly string[],
+    ui: IUIManager,
+    options?: BatchExecutionOptions,
+  ) => Promise<BatchExecutionSummary>
+}
+
+/**
+ * 若 signal 已中止则抛出标准 AbortError
+ */
+export function throwIfAborted(signal?: AbortSignal): void {
+  if (!signal?.aborted) {
+    return
+  }
+  const reason: unknown = signal.reason
+  if (typeof DOMException !== 'undefined' && reason instanceof DOMException && reason.name === 'AbortError') {
+    throw reason
+  }
+  const message = reason instanceof Error && reason.message
+    ? reason.message
+    : typeof reason === 'string' && reason
+      ? reason
+      : 'The operation was aborted.'
+  throw new DOMException(message, 'AbortError')
 }
 
 /**
  * 站点适配器基类
- * 提供通用的分页加载和批量处理逻辑
+ * 提供带 maxPages / AbortSignal 保护的分页加载与单一并发限流批量执行
  */
 export abstract class BaseSiteAdapter implements ISiteAdapter {
-  abstract siteName: string
+  abstract readonly siteName: string
 
   /**
    * 子类实现：获取指定页的 HTML 数据
-   *
-   * @param page - 页码
-   * @param userid - 用户 ID
-   * @returns Promise<string> - HTML 文本
    */
-  protected abstract fetchPageData(page: number, userid: string): Promise<string>
+  protected abstract fetchPageData(
+    page: number,
+    userid: string,
+    signal?: AbortSignal,
+  ): Promise<string>
 
   /**
-   * 子类实现：解析 HTML 提取种子数据
-   *
-   * @param html - HTML 文本
-   * @param allData - 可认领种子数组（输出）
-   * @param ledlist - 已认领种子数组（输出）
+   * 子类实现：从已解析的 Document 中提取可认领与已认领种子 ID（使用 Set 去重）
    */
   protected abstract parsePageData(
-    html: string,
-    allData: TorrentDataIdsType,
-    ledlist: string[]
+    doc: Document,
+    claimableSet: Set<string>,
+    claimedSet: Set<string>,
   ): void
 
   /**
-   * 子类实现：检查是否有下一页
-   *
-   * @param doc - 解析后的 DOM 文档
-   * @param page - 下一页页码
-   * @param userid - 用户 ID
-   * @returns boolean
+   * 子类实现：检查是否存在下一页
    */
   protected abstract hasNextPage(
     doc: Document,
-    page: number,
-    userid: string
+    nextPage: number,
+    userid: string,
   ): boolean
 
   /**
-   * 子类实现：执行单个种子的领种操作
-   *
-   * @param id - 种子 ID
-   * @returns Promise<string> - 操作结果消息
+   * 子类实现：执行单个种子的领种请求
    */
-  protected abstract claimOneTorrent(id: string): Promise<string>
+  protected abstract claimOneTorrent(id: string, signal?: AbortSignal): Promise<string>
 
   /**
-   * 加载用户种子数据（带分页）
-   *
-   * @param userid - 用户 ID
-   * @param allData - 可认领种子数组
-   * @param ledlist - 已认领种子数组
+   * 分页加载用户种子列表
+   * - 使用 Set O(1) 去重
+   * - 每页仅解析一次 DOMParser
+   * - 任意页面请求异常均直接向上抛出，严禁吞错返回空结果
    */
   async loadUserTorrents(
     userid: string,
-    allData: TorrentDataIdsType,
-    ledlist: string[],
-  ): Promise<void> {
+    options?: LoadOptions,
+  ): Promise<LoadTorrentsResult> {
+    const signal = options?.signal
+    const maxPages = Math.max(1, Math.floor(options?.maxPages ?? DEFAULTS.MAX_PAGES))
+    const claimableSet = new Set<string>()
+    const claimedSet = new Set<string>()
+    const parser = new DOMParser()
+
     let page = 0
+    let pagesLoaded = 0
     let hasMore = true
 
-    do {
-      const html = await this.fetchPageData(page, userid)
-      const parser = new DOMParser()
-      const doc = parser.parseFromString(html, 'text/html')
+    while (hasMore && pagesLoaded < maxPages) {
+      throwIfAborted(signal)
+      options?.onPageProgress?.(page + 1)
 
-      this.parsePageData(html, allData, ledlist)
+      const html = await this.fetchPageData(page, userid, signal)
+      throwIfAborted(signal)
+
+      const doc = parser.parseFromString(html, 'text/html')
+      this.parsePageData(doc, claimableSet, claimedSet)
+
+      pagesLoaded++
       hasMore = this.hasNextPage(doc, page + 1, userid)
       page++
-    } while (hasMore)
+    }
+
+    return {
+      claimableIds: Array.from(claimableSet),
+      claimedIds: Array.from(claimedSet),
+      pagesLoaded,
+    }
   }
 
   /**
-   * 执行批量领种操作（使用并发控制）
-   *
-   * @param arr - 种子 ID 数组
-   * @param ui - UI 管理器
-   * @param stats - 统计对象
+   * 执行批量并发限流任务并统计结果（单次执行，严禁二次请求）
    */
-  async handleLedTorrent(
-    arr: TorrentDataIdsType,
-    ui: UIManager,
-    stats: Record<string, number>,
-  ): Promise<void> {
-    if (arr.length === 0) {
-      ui.addMessage('没有需要操作的种子')
+  protected async executeBatch(
+    ids: readonly string[],
+    ui: IUIManager,
+    executeOne: (id: string, signal?: AbortSignal) => Promise<string>,
+    options?: BatchExecutionOptions,
+  ): Promise<BatchExecutionSummary> {
+    const stats: Record<string, number> = {}
+    const signal = options?.signal
+
+    if (ids.length === 0) {
+      ui.addMessage('没有需要操作的种子', 'info')
       ui.flush()
-      return
+      return {
+        stats,
+        total: 0,
+        completed: 0,
+        aborted: Boolean(signal?.aborted),
+      }
     }
 
-    // 创建任务执行器
-    const executor = new BatchTaskExecutor(5, 35)
+    const executor = new BatchTaskExecutor(
+      options?.maxConcurrency ?? DEFAULTS.MAX_CONCURRENCY,
+      options?.requestsPerMinute ?? DEFAULTS.REQUESTS_PER_MINUTE,
+    )
 
-    // 创建任务数组
-    const tasks = arr.map(id => () => this.claimOneTorrent(id))
-
-    // 执行所有任务
-    await executor.executeAll(
-      tasks,
-      (current, total) => {
+    const tasks = ids.map(id => () => executeOne(id, signal))
+    const batchResult = await executor.executeAll(tasks, {
+      signal,
+      onProgress: (current, total) => {
         ui.updateProgress(current, total)
       },
-    )
-
-    // 统计结果
-    const results = await Promise.allSettled(
-      arr.map(id => this.claimOneTorrent(id)),
-    )
-
-    results.forEach((result) => {
-      if (result.status === 'fulfilled') {
-        const msg = result.value
-        stats[msg] = (stats[msg] || 0) + 1
-      }
-      else {
-        stats['操作失败'] = (stats['操作失败'] || 0) + 1
-      }
     })
 
+    for (const result of batchResult.results) {
+      if (result.status === 'fulfilled') {
+        const message = result.value
+        stats[message] = (stats[message] ?? 0) + 1
+      }
+      else if (!isAbortError(result.reason)) {
+        stats['操作失败'] = (stats['操作失败'] ?? 0) + 1
+        ui.addMessage(`操作失败：${getErrorMessage(result.reason)}`, 'warning')
+      }
+    }
+
     ui.showStats(stats)
+    ui.flush()
+
+    return {
+      stats,
+      total: batchResult.total,
+      completed: batchResult.completed,
+      aborted: batchResult.aborted,
+    }
+  }
+
+  /**
+   * 执行批量领种操作
+   */
+  async handleLedTorrent(
+    ids: readonly string[],
+    ui: IUIManager,
+    options?: BatchExecutionOptions,
+  ): Promise<BatchExecutionSummary> {
+    return this.executeBatch(
+      ids,
+      ui,
+      (id, signal) => this.claimOneTorrent(id, signal),
+      options,
+    )
   }
 }
 
 /**
- * DOM 解析工具类
- * 提供常用的 DOM 解析方法
+ * DOM 解析纯辅助工具类
  */
 export class DOMHelper {
   /**
-   * 检查是否有下一页
-   *
-   * @param doc - DOM 文档
-   * @param selector - 下一页链接选择器
-   * @returns boolean
-   */
-  static checkNextPage(doc: Document, selector: string): boolean {
-    const nextLink = doc.querySelector(selector)
-    return nextLink !== null
-  }
-
-  /**
    * 提取元素属性值
-   *
-   * @param element - DOM 元素
-   * @param attrName - 属性名
-   * @param defaultValue - 默认值
-   * @returns string
    */
   static getAttr(
     element: Element,
     attrName: string,
     defaultValue = '',
   ): string {
-    return element.getAttribute(attrName) || defaultValue
+    return element.getAttribute(attrName) ?? defaultValue
   }
 
   /**
    * 检查元素文本是否包含指定内容
-   *
-   * @param element - DOM 元素
-   * @param searchText - 搜索文本
-   * @returns boolean
    */
   static textContains(element: Element, searchText: string): boolean {
-    return element.textContent?.includes(searchText) || false
+    return element.textContent?.includes(searchText) ?? false
   }
 
   /**
-   * 检查元素是否可见
-   *
-   * @param element - DOM 元素
-   * @returns boolean
+   * 检查元素是否可见（同时检查 inline style.display、hidden 属性及 .hidden 类）
    */
   static isVisible(element: Element): boolean {
+    if (element.hasAttribute('hidden') || Boolean((element as HTMLElement).hidden)) {
+      return false
+    }
+    if (element.classList.contains('hidden')) {
+      return false
+    }
     const style = (element as HTMLElement).style
-    return style.display !== 'none'
+    return style?.display !== 'none'
   }
 }
