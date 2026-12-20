@@ -3,10 +3,23 @@
   "type": "module",
   "version": "1.8.5",
   "private": true,
+  "packageManager": "pnpm@10.33.4",
+  "description": "为多个 PT 站点提供一键领种、一键弃种功能的 Tampermonkey 用户脚本",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/782042369/led-torrent.git"
+  },
   "scripts": {
     "dev": "vite",
     "build": "vite build",
-    "lint": "eslint --fix ."
+    "typecheck": "tsc --noEmit && tsc -p tsconfig.node.json --noEmit",
+    "lint": "eslint .",
+    "lint:fix": "eslint --fix .",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "test:coverage": "vitest run --coverage",
+    "check": "pnpm run typecheck && pnpm run lint && pnpm run test && pnpm run build"
   },
   "devDependencies": {
     "@antfu/eslint-config": "^7.2.0",
@@ -18,12 +31,15 @@
     "@semantic-release/npm": "^13.1.3",
     "@semantic-release/release-notes-generator": "^14.1.0",
     "@types/node": "24.10.4",
+    "@vitest/coverage-v8": "^5.1.2",
     "eslint": "^9.39.2",
     "eslint-plugin-format": "^1.1.0",
+    "happy-dom": "^21.0.4",
     "sass": "^1.97.1",
     "semantic-release": "^24.2.0",
     "typescript": "^5.9.3",
     "vite": "^7.3.1",
-    "vite-plugin-monkey": "v7.1.9"
+    "vite-plugin-monkey": "7.1.9",
+    "vitest": "^5.1.2"
   }
 }

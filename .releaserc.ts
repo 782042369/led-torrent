@@ -1,4 +1,3 @@
-/* eslint-disable regexp/no-super-linear-backtracking */
 export default {
   // 这里改成你自己的仓库地址
   repositoryUrl: 'https://github.com/782042369/led-torrent.git',
@@ -8,14 +7,13 @@ export default {
     [
       '@semantic-release/commit-analyzer',
       {
-        // 配置解析规则，支持带 emoji 的 commit message
+        // 配置解析规则，支持带 emoji 的 commit message（线性时间正则，避免超线性回溯）
         parserOpts: {
-          // 匹配格式：emoji + type(scope): subject
-          // 使用 [\s\S]*? 匹配 emoji（任意非贪婪字符），而不是依赖 \p{Emoji}
-          headerPattern: /^([\s\S]*?)\s*(\w+)(?:\(([^)]*)\))?:\s*(.*)$/,
+          // 匹配格式：可选 emoji/符号前缀 + type(scope): subject
+          headerPattern: /^([^\w\r\n]*)([a-z]+)(?:\(([^)\r\n]*)\))?:[ \t]*(\S.*)$/i,
           headerCorrespondence: ['emoji', 'type', 'scope', 'subject'],
           noteKeywords: ['BREAKING CHANGE', 'BREAKING CHANGES', '不兼容变更'],
-          revertPattern: /^(?:Revert|revert:)\s"?([\s\S]+?)"?\s*This reverts commit (\w*)\./i,
+          revertPattern: /^Revert\s+"([^"]+)"\s+This reverts commit (\w+)\./i,
           revertCorrespondence: ['header', 'hash'],
         },
         // 定义哪些类型触发 release
@@ -24,7 +22,6 @@ export default {
           { type: 'fix', release: 'patch' },
           { type: 'perf', release: 'patch' },
           { type: 'refactor', release: 'patch' },
-          { type: 'chore', release: 'patch' },
         ],
       },
     ],
@@ -34,7 +31,7 @@ export default {
       {
         // 同样配置解析规则
         parserOpts: {
-          headerPattern: /^([\s\S]*?)\s*(\w+)(?:\(([^)]*)\))?:\s*(.*)$/,
+          headerPattern: /^([^\w\r\n]*)([a-z]+)(?:\(([^)\r\n]*)\))?:[ \t]*(\S.*)$/i,
           headerCorrespondence: ['emoji', 'type', 'scope', 'subject'],
           noteKeywords: ['BREAKING CHANGE', 'BREAKING CHANGES', '不兼容变更'],
         },
@@ -56,9 +53,14 @@ export default {
         changelogFile: 'CHANGELOG.md',
       },
     ],
-    // 4. 更新 package.json 版本号（这个憨批插件负责升级版本）
-    '@semantic-release/npm',
-    // 5. 构建项目，生成 dist 目录（这个憨批步骤必须在 git 插件之前）
+    // 4. 更新 package.json 版本号（跳过 npm publish）
+    [
+      '@semantic-release/npm',
+      {
+        npmPublish: false,
+      },
+    ],
+    // 5. 构建项目，生成 dist 目录（必须在 git 插件之前）
     [
       '@semantic-release/exec',
       {

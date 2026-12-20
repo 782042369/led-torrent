@@ -10,19 +10,22 @@ import { defineConfig } from 'vite'
 import monkey from 'vite-plugin-monkey'
 
 import { version } from './package.json'
+
+const INLINE_ICON = 'data:image/svg+xml,%3Csvg xmlns=%27http://www.w3.org/2000/svg%27 viewBox=%270 0 64 64%27%3E%3Crect width=%2764%27 height=%2764%27 rx=%2714%27 fill=%27%23ff0081%27/%3E%3Cpath d=%27M32 14v24m0 0-10-10m10 10 10-10M18 48h28%27 stroke=%27%23fff%27 stroke-width=%275%27 stroke-linecap=%27round%27 stroke-linejoin=%27round%27 fill=%27none%27/%3E%3C/svg%3E'
+
 // https://vitejs.dev/config/
 export default defineConfig({
   plugins: [
     monkey({
       entry: 'src/main.ts',
       userscript: {
-        icon: 'https://lsky.939593.xyz:11111/Y7bbx9.jpg',
+        icon: INLINE_ICON,
         namespace: '方便用户一键领种、弃种',
         match: [
-          '**/userdetails.php?id=*',
-          '**://*/claim.php?uid=*',
-          'http*://pterclub.com/getusertorrentlist.php?*',
-          // 'https://ptsbao.club/userdetails.php?id=**',
+          '*://*/userdetails.php*',
+          '*://*/claim.php*',
+          '*://pterclub.net/getusertorrentlist.php*',
+          '*://pterclub.com/getusertorrentlist.php*',
         ],
         version,
         name: '一键领种、弃种',
