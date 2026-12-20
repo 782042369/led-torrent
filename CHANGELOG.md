@@ -1,3 +1,10 @@
+## [1.8.7](https://github.com/782042369/led-torrent/compare/v1.8.6...v1.8.7) (2026-12-20)
+
+
+### Bug Fixes
+
+* **pter:** 修复猫站获取做种列表请求地址与首屏参数 ([#4](https://github.com/782042369/led-torrent/issues/4)) ([3121749](https://github.com/782042369/led-torrent/commit/3121749925b415731796f1c483f70291068a12fe))
+
 ## [1.8.6](https://github.com/782042369/led-torrent/compare/v1.8.5...v1.8.6) (2026-12-20)
 
 ## [1.8.5](https://github.com/782042369/led-torrent/compare/v1.8.4...v1.8.5) (2026-08-17)
