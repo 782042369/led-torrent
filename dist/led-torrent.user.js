@@ -4,676 +4,1769 @@
 // @version      1.8.5
 // @author       waibuzheng
 // @description  努力支持多个站点一键领种、一键放弃本人没在做种的种子（慎用、测试可用）
-// @icon         https://lsky.939593.xyz:11111/Y7bbx9.jpg
-// @match        **/userdetails.php?id=*
-// @match        **://*/claim.php?uid=*
-// @match        http*://pterclub.com/getusertorrentlist.php?*
-// @grant        GM_addStyle
+// @license      MIT
+// @icon         data:image/svg+xml,%3Csvg xmlns=%27http://www.w3.org/2000/svg%27 viewBox=%270 0 64 64%27%3E%3Crect width=%2764%27 height=%2764%27 rx=%2714%27 fill=%27%23ff0081%27/%3E%3Cpath d=%27M32 14v24m0 0-10-10m10 10 10-10M18 48h28%27 stroke=%27%23fff%27 stroke-width=%275%27 stroke-linecap=%27round%27 stroke-linejoin=%27round%27 fill=%27none%27/%3E%3C/svg%3E
+// @source       https://github.com/782042369/led-torrent.git
+// @match        *://*/userdetails.php*
+// @match        *://*/claim.php*
+// @match        *://pterclub.net/getusertorrentlist.php*
+// @match        *://pterclub.com/getusertorrentlist.php*
 // ==/UserScript==
 
 (function () {
   'use strict';
 
-  const d=new Set;const importCSS = async e=>{d.has(e)||(d.add(e),(t=>{typeof GM_addStyle=="function"?GM_addStyle(t):(document.head||document.documentElement).appendChild(document.createElement("style")).append(t);})(e));};
-
-  class UICreator {
-static createPanel() {
-      const container = document.createElement("div");
-      container.className = "led-box";
-      const button = document.createElement("button");
-      button.className = "bubbly-button";
-      const messageList = document.createElement("ul");
-      container.appendChild(button);
-      container.appendChild(messageList);
-      return { container, button, messageList };
-    }
-static createMessageItem(text) {
-      const li = document.createElement("li");
-      li.textContent = text;
-      return li;
+  const API_PATHS = {
+AJAX: "/ajax.php",
+USER_TORRENT_LIST_AJAX: "/getusertorrentlistajax.php",
+CLAIM_HISTORY: "/claim.php",
+PTER_USER_TORRENT_LIST: "/getusertorrentlist.php",
+SSD_ADOPT: "/adopt.php"
+  };
+  const SITE_DOMAINS = {
+    PTER: ["pterclub.net", "pterclub.com"],
+    SPRING_SUNDAY: "springsunday.net"
+  };
+  const DEFAULTS = {
+    REQUEST_TIMEOUT_MS: 3e4,
+    MAX_CONCURRENCY: 5,
+    REQUESTS_PER_MINUTE: 35,
+    MAX_PAGES: 200,
+    GET_RETRIES: 2,
+    RETRY_BASE_DELAY_MS: 500,
+    MAX_RETRY_DELAY_MS: 1e4
+  };
+  class HttpError extends Error {
+    status;
+    statusText;
+    url;
+    bodyPreview;
+    constructor(status, statusText, url, bodyPreview) {
+      const statusLabel = statusText ? `${status} ${statusText}` : `${status}`;
+      super(`HTTP ${statusLabel} (${url})`);
+      this.name = "HttpError";
+      this.status = status;
+      this.statusText = statusText;
+      this.url = url;
+      this.bodyPreview = bodyPreview;
     }
   }
-  class ButtonAnimator {
-static animate(event) {
-      if (event.target && event.target instanceof Element) {
-        const target = event.target;
-        target.classList.remove("animate");
-        void target.offsetWidth;
-        target.classList.add("animate");
-        setTimeout(() => {
-          target.classList.remove("animate");
-        }, 750);
+  class TimeoutError extends Error {
+    url;
+    timeoutMs;
+    constructor(url, timeoutMs) {
+      super(`Request timeout after ${timeoutMs}ms (${url})`);
+      this.name = "TimeoutError";
+      this.url = url;
+      this.timeoutMs = timeoutMs;
+    }
+  }
+  class ParseError extends Error {
+    url;
+    cause;
+    constructor(url, cause, message) {
+      super(message ?? `Failed to parse response (${url})`);
+      this.name = "ParseError";
+      this.url = url;
+      this.cause = cause;
+    }
+  }
+  function isAbortError(error) {
+    if (error instanceof Error) {
+      return error.name === "AbortError";
+    }
+    if (typeof DOMException !== "undefined" && error instanceof DOMException) {
+      return error.name === "AbortError";
+    }
+    return false;
+  }
+  function getErrorMessage(error, fallback = "未知错误") {
+    if (error instanceof Error && error.message.trim().length > 0) {
+      return error.message;
+    }
+    if (typeof error === "string" && error.trim().length > 0) {
+      return error;
+    }
+    return fallback;
+  }
+  const BODY_PREVIEW_MAX_LENGTH = 200;
+  const ABSOLUTE_SCHEME_RE = /^[a-z][a-z\d+\-.]*:/i;
+  const RETRY_AFTER_SECONDS_RE = /^\d+(?:\.\d+)?$/;
+  function getBaseOrigin() {
+    const origin = globalThis.location?.origin;
+    if (origin && origin !== "null") {
+      return origin;
+    }
+    return "http://localhost";
+  }
+  function createAbortError$1(reason) {
+    if (typeof DOMException !== "undefined" && reason instanceof DOMException && reason.name === "AbortError") {
+      return reason;
+    }
+    const message = reason instanceof Error && reason.message ? reason.message : typeof reason === "string" && reason ? reason : "The operation was aborted.";
+    return new DOMException(message, "AbortError");
+  }
+  function buildURL(url, params) {
+    const baseOrigin = getBaseOrigin();
+    const isAbsolute = ABSOLUTE_SCHEME_RE.test(url) || url.startsWith("//");
+    const parsed = new URL(url, baseOrigin);
+    if (params) {
+      for (const [key, value] of Object.entries(params)) {
+        if (value !== void 0 && value !== null) {
+          parsed.searchParams.append(key, String(value));
+        }
+      }
+    }
+    return isAbsolute ? parsed.toString() : `${parsed.pathname}${parsed.search}${parsed.hash}`;
+  }
+  function assertSameOriginUrl(url) {
+    const trimmed = url.trim();
+    if (!trimmed) {
+      throw new Error("Invalid URL: URL must not be empty");
+    }
+    if (trimmed.startsWith("//")) {
+      throw new Error(`Protocol-relative URL is not allowed: ${trimmed}`);
+    }
+    if (ABSOLUTE_SCHEME_RE.test(trimmed)) {
+      const scheme = trimmed.slice(0, trimmed.indexOf(":") + 1).toLowerCase();
+      if (scheme !== "http:" && scheme !== "https:") {
+        throw new Error(`Disallowed URL protocol: ${trimmed}`);
+      }
+    }
+    const baseOrigin = getBaseOrigin();
+    let parsed;
+    try {
+      parsed = new URL(trimmed, baseOrigin);
+    } catch {
+      throw new Error(`Invalid URL: ${trimmed}`);
+    }
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+      throw new Error(`Disallowed URL protocol: ${trimmed}`);
+    }
+    if (parsed.origin !== baseOrigin) {
+      throw new Error(`Cross-origin URL is not allowed: ${trimmed}`);
+    }
+    return `${parsed.pathname}${parsed.search}${parsed.hash}`;
+  }
+  function parseRetryAfterMs(headerValue) {
+    if (!headerValue) {
+      return null;
+    }
+    const trimmed = headerValue.trim();
+    if (!trimmed) {
+      return null;
+    }
+    if (RETRY_AFTER_SECONDS_RE.test(trimmed)) {
+      const seconds = Number(trimmed);
+      return Number.isFinite(seconds) ? Math.min(Math.max(0, seconds * 1e3), DEFAULTS.MAX_RETRY_DELAY_MS) : null;
+    }
+    const timestamp = Date.parse(trimmed);
+    if (!Number.isNaN(timestamp)) {
+      return Math.min(Math.max(0, timestamp - Date.now()), DEFAULTS.MAX_RETRY_DELAY_MS);
+    }
+    return null;
+  }
+  function computeRetryDelayMs(attempt, baseDelayMs, retryAfterHeader) {
+    const retryAfterMs = parseRetryAfterMs(retryAfterHeader);
+    if (retryAfterMs !== null) {
+      return retryAfterMs;
+    }
+    const exponential = Math.min(baseDelayMs * 2 ** attempt, DEFAULTS.MAX_RETRY_DELAY_MS);
+    const jitter = Math.random() * Math.min(exponential * 0.25, 500);
+    return Math.min(exponential + jitter, DEFAULTS.MAX_RETRY_DELAY_MS);
+  }
+  function abortableDelay(ms, signal) {
+    if (signal?.aborted) {
+      return Promise.reject(createAbortError$1(signal.reason));
+    }
+    return new Promise((resolve, reject) => {
+      let timer;
+      const onAbort = () => {
+        if (timer !== void 0) {
+          clearTimeout(timer);
+        }
+        reject(createAbortError$1(signal?.reason));
+      };
+      timer = setTimeout(() => {
+        signal?.removeEventListener("abort", onAbort);
+        resolve();
+      }, ms);
+      signal?.addEventListener("abort", onAbort, { once: true });
+    });
+  }
+  function isRetryableError(error) {
+    if (isAbortError(error) || error instanceof ParseError) {
+      return false;
+    }
+    if (error instanceof TimeoutError) {
+      return true;
+    }
+    if (error instanceof HttpError) {
+      return error.status === 429 || error.status >= 500;
+    }
+    return true;
+  }
+  async function executeRequestAttempt(requestUrl, init, timeoutMs, responseType, externalSignal, onRetryAfter) {
+    if (externalSignal?.aborted) {
+      throw createAbortError$1(externalSignal.reason);
+    }
+    const controller = new AbortController();
+    let timedOut = false;
+    const onExternalAbort = () => {
+      controller.abort(createAbortError$1(externalSignal?.reason));
+    };
+    externalSignal?.addEventListener("abort", onExternalAbort, { once: true });
+    const timer = setTimeout(() => {
+      timedOut = true;
+      controller.abort(new TimeoutError(requestUrl, timeoutMs));
+    }, timeoutMs);
+    try {
+      const response = await fetch(requestUrl, {
+        ...init,
+        signal: controller.signal
+      });
+      if (!response.ok) {
+        onRetryAfter(response.headers.get("retry-after"));
+        let bodyPreview;
+        try {
+          const raw = await response.text();
+          if (raw) {
+            bodyPreview = raw.slice(0, BODY_PREVIEW_MAX_LENGTH);
+          }
+        } catch {
+          bodyPreview = void 0;
+        }
+        throw new HttpError(response.status, response.statusText, requestUrl, bodyPreview);
+      }
+      if (responseType === "text") {
+        return { data: await response.text() };
+      }
+      const rawText = await response.text();
+      if (!rawText.trim()) {
+        throw new ParseError(requestUrl, void 0, `Empty JSON response (${requestUrl})`);
+      }
+      try {
+        return { data: JSON.parse(rawText) };
+      } catch (cause) {
+        throw new ParseError(requestUrl, cause, `Invalid JSON response (${requestUrl})`);
+      }
+    } catch (error) {
+      if (timedOut) {
+        throw new TimeoutError(requestUrl, timeoutMs);
+      }
+      if (externalSignal?.aborted || isAbortError(error)) {
+        throw createAbortError$1(externalSignal?.reason ?? error);
+      }
+      throw error;
+    } finally {
+      clearTimeout(timer);
+      externalSignal?.removeEventListener("abort", onExternalAbort);
+    }
+  }
+  async function request(url, options = {}) {
+    const {
+      method = "GET",
+      headers = {},
+      body,
+      params,
+      timeout = DEFAULTS.REQUEST_TIMEOUT_MS,
+      responseType = "json",
+      signal,
+      credentials = "same-origin",
+      retryDelayMs = DEFAULTS.RETRY_BASE_DELAY_MS
+    } = options;
+    const maxRetries = Math.max(
+      0,
+      options.retries ?? (method === "GET" ? DEFAULTS.GET_RETRIES : 0)
+    );
+    const requestUrl = params ? buildURL(url, params) : url;
+    const init = {
+      method,
+      headers,
+      body,
+      credentials
+    };
+    let attempt = 0;
+    while (true) {
+      let retryAfterHeader = null;
+      try {
+        const result = await executeRequestAttempt(
+          requestUrl,
+          init,
+          timeout,
+          responseType,
+          signal,
+          (headerValue) => {
+            retryAfterHeader = headerValue;
+          }
+        );
+        return result.data;
+      } catch (error) {
+        if (attempt >= maxRetries || !isRetryableError(error) || signal?.aborted) {
+          throw error;
+        }
+        const delay = computeRetryDelayMs(attempt, retryDelayMs, retryAfterHeader);
+        attempt++;
+        await abortableDelay(delay, signal);
       }
     }
   }
-  function checkForNextPage(doc, nextPageLinkSelector) {
-    return Boolean(doc.querySelector(nextPageLinkSelector));
+  const AJAX_HEADERS = {
+    "X-Requested-With": "XMLHttpRequest"
+  };
+  function parsePterClaimResponse(rawText) {
+    const trimmed = rawText.trim();
+    if (!trimmed) {
+      return { ok: true, message: "领取成功" };
+    }
+    try {
+      const parsed = JSON.parse(trimmed);
+      if (typeof parsed === "boolean") {
+        return { ok: parsed, message: parsed ? "领取成功" : "领取失败" };
+      }
+      if (typeof parsed === "object" && parsed !== null) {
+        const record = parsed;
+        if ("ret" in record) {
+          const ok = Number(record.ret) === 0;
+          const msg = typeof record.msg === "string" && record.msg.trim() ? record.msg.trim() : ok ? "领取成功" : "领取失败";
+          return { ok, message: msg };
+        }
+        if (typeof record.success === "boolean") {
+          const msg = typeof record.msg === "string" && record.msg.trim() ? record.msg.trim() : typeof record.message === "string" && record.message.trim() ? record.message.trim() : record.success ? "领取成功" : "领取失败";
+          return { ok: record.success, message: msg };
+        }
+        if (typeof record.msg === "string" && record.msg.trim()) {
+          return { ok: true, message: record.msg.trim() };
+        }
+        return { ok: true, message: "领取成功" };
+      }
+      if (typeof parsed === "string") {
+        return { ok: parsed.length > 0, message: parsed || "领取失败" };
+      }
+      if (typeof parsed === "number") {
+        const ok = parsed !== 0;
+        return { ok, message: ok ? "领取成功" : "领取失败" };
+      }
+    } catch {
+    }
+    const lower = trimmed.toLowerCase();
+    if (lower === "false" || lower === "0") {
+      return { ok: false, message: "领取失败" };
+    }
+    return { ok: true, message: trimmed.slice(0, 120) };
   }
-  function getLedMsg(msglist) {
-    let msgLi = "";
-    Object.keys(msglist).forEach((e) => {
-      msgLi += `<li>${e}: ${msglist[e]}</li>`;
+  function addNPHPClaim(torrentId, signal) {
+    const body = new FormData();
+    body.append("action", "addClaim");
+    body.append("params[torrent_id]", torrentId);
+    return request(API_PATHS.AJAX, {
+      method: "POST",
+      headers: AJAX_HEADERS,
+      body,
+      responseType: "json",
+      signal
     });
-    return msgLi;
   }
-  function getvl(name) {
-    const params = new URLSearchParams(window.location.search);
-    const result = {};
-    for (const [key, value] of params.entries()) {
-      result[key] = value;
-    }
-    return result[name] ?? "";
+  function removeNPHPClaim(claimId, signal) {
+    const body = new FormData();
+    body.append("action", "removeClaim");
+    body.append("params[id]", claimId);
+    return request(API_PATHS.AJAX, {
+      method: "POST",
+      headers: AJAX_HEADERS,
+      body,
+      responseType: "json",
+      signal
+    });
   }
-  const ROUTES = [
-    {
-      name: "猫站领种",
-      pattern: "pterclub.com/getusertorrentlist.php",
-      buttonText: "一键认领",
-      action: "claimPter",
-      userIdParam: "userid"
-    },
-    {
-      name: "春天站领种",
-      pattern: "springsunday.net/userdetails.php",
-      buttonText: "一键认领",
-      action: "claimSpring",
-      userIdParam: "id"
-    },
-    {
-      name: "通用站点领种",
-      pattern: "userdetails.php",
-      buttonText: "一键认领",
-      action: "claim",
-      userIdParam: "id"
-    },
-    {
-      name: "通用站点弃种",
-      pattern: "claim.php",
-      buttonText: "一键弃种",
-      initMessage: "<li>放弃本人没在做种的种子</li>",
-      action: "abandon",
-      userIdParam: "uid"
+  function getNPHPUsertorrentlistajax(params, signal) {
+    return request(API_PATHS.USER_TORRENT_LIST_AJAX, {
+      method: "GET",
+      headers: AJAX_HEADERS,
+      params,
+      responseType: "text",
+      signal
+    });
+  }
+  function getNPHPUsertorrentHistory(params, signal) {
+    return request(API_PATHS.CLAIM_HISTORY, {
+      method: "GET",
+      params,
+      responseType: "text",
+      signal
+    });
+  }
+  function getNPHPPterUsertorrentlistajax(params, signal) {
+    return request(API_PATHS.PTER_USER_TORRENT_LIST, {
+      method: "GET",
+      headers: AJAX_HEADERS,
+      params: {
+        ...params,
+        do_ajax: params.do_ajax ?? 1
+      },
+      responseType: "text",
+      signal
+    });
+  }
+  async function claimPterTorrent(claimUrl, signal) {
+    const safeUrl = assertSameOriginUrl(claimUrl);
+    const rawText = await request(safeUrl, {
+      method: "POST",
+      headers: AJAX_HEADERS,
+      responseType: "text",
+      signal
+    });
+    return parsePterClaimResponse(rawText);
+  }
+  function claimSSDTorrent(torrentId, signal) {
+    const body = new FormData();
+    body.append("action", "add");
+    body.append("id", torrentId);
+    return request(API_PATHS.SSD_ADOPT, {
+      method: "POST",
+      headers: AJAX_HEADERS,
+      body,
+      responseType: "json",
+      signal
+    });
+  }
+  const QUEUE_COMPACT_THRESHOLD = 64;
+  function createAbortError(reason) {
+    if (typeof DOMException !== "undefined" && reason instanceof DOMException && reason.name === "AbortError") {
+      return reason;
     }
-  ];
+    const message = reason instanceof Error && reason.message ? reason.message : typeof reason === "string" && reason ? reason : "The operation was aborted.";
+    return new DOMException(message, "AbortError");
+  }
   class ConcurrentPool {
     maxConcurrency;
     runningCount = 0;
+    pendingCount = 0;
     queue = [];
+    queueHead = 0;
+    idleResolvers = [];
     constructor(maxConcurrency) {
+      if (!Number.isInteger(maxConcurrency) || maxConcurrency < 1) {
+        throw new RangeError(`maxConcurrency must be a finite integer >= 1, got ${maxConcurrency}`);
+      }
       this.maxConcurrency = maxConcurrency;
     }
-async add(task) {
+add(task, signal) {
+      if (signal?.aborted) {
+        return Promise.reject(createAbortError(signal.reason));
+      }
       return new Promise((resolve, reject) => {
-        this.queue.push(async () => {
-          try {
-            const result = await task();
-            resolve(result);
-          } catch (error) {
-            reject(error);
+        let settled = false;
+        let onAbort = () => {
+        };
+        const cleanupAbort = () => {
+          signal?.removeEventListener("abort", onAbort);
+        };
+        const entry = {
+          cancelled: false,
+          run: async () => {
+            cleanupAbort();
+            if (entry.cancelled || settled) {
+              return;
+            }
+            try {
+              const result = await task();
+              if (!settled) {
+                settled = true;
+                resolve(result);
+              }
+            } catch (error) {
+              if (!settled) {
+                settled = true;
+                reject(error);
+              }
+            }
+          },
+          cancel: (reason) => {
+            if (entry.cancelled || settled) {
+              return;
+            }
+            entry.cancelled = true;
+            settled = true;
+            this.pendingCount--;
+            cleanupAbort();
+            reject(createAbortError(reason));
+            this.notifyIfIdle();
           }
+        };
+        onAbort = () => {
+          entry.cancel(signal?.reason);
+        };
+        signal?.addEventListener("abort", onAbort, { once: true });
+        this.queue.push(entry);
+        this.pendingCount++;
+        this.runNext();
+      });
+    }
+clear(reason) {
+      while (this.queueHead < this.queue.length) {
+        const entry = this.queue[this.queueHead];
+        this.queue[this.queueHead] = void 0;
+        this.queueHead++;
+        if (entry && !entry.cancelled) {
+          entry.cancel(reason);
+        }
+      }
+      this.queue = [];
+      this.queueHead = 0;
+      this.notifyIfIdle();
+    }
+waitAll() {
+      if (this.runningCount === 0 && this.pendingCount === 0) {
+        return Promise.resolve();
+      }
+      return new Promise((resolve) => {
+        this.idleResolvers.push(resolve);
+      });
+    }
+    runNext() {
+      while (this.runningCount < this.maxConcurrency && this.queueHead < this.queue.length) {
+        const entry = this.queue[this.queueHead];
+        this.queue[this.queueHead] = void 0;
+        this.queueHead++;
+        this.compactQueueIfNeeded();
+        if (!entry || entry.cancelled) {
+          continue;
+        }
+        this.pendingCount--;
+        this.runningCount++;
+        void entry.run().finally(() => {
+          this.runningCount--;
+          this.runNext();
+          this.notifyIfIdle();
         });
-        this.runNext();
-      });
+      }
     }
-runNext() {
-      if (this.runningCount >= this.maxConcurrency || this.queue.length === 0)
-        return;
-      this.runningCount++;
-      const task = this.queue.shift();
-      task().finally(() => {
-        this.runningCount--;
-        this.runNext();
-      });
+    compactQueueIfNeeded() {
+      if (this.queueHead > QUEUE_COMPACT_THRESHOLD && this.queueHead * 2 >= this.queue.length) {
+        this.queue = this.queue.slice(this.queueHead);
+        this.queueHead = 0;
+      }
     }
-async waitAll() {
-      while (this.runningCount > 0 || this.queue.length > 0) {
-        await new Promise((resolve) => setTimeout(resolve, 100));
+    notifyIfIdle() {
+      if (this.runningCount === 0 && this.pendingCount === 0 && this.idleResolvers.length > 0) {
+        const resolvers = this.idleResolvers;
+        this.idleResolvers = [];
+        for (const resolve of resolvers) {
+          resolve();
+        }
       }
     }
   }
   class RateLimiter {
     minInterval;
-    lastRequestTime = 0;
-constructor(requestsPerMinute) {
-      this.minInterval = 60 * 1e3 / requestsPerMinute;
-    }
-async wait() {
-      const now = Date.now();
-      const elapsed = now - this.lastRequestTime;
-      if (elapsed < this.minInterval) {
-        const waitTime = this.minInterval - elapsed;
-        await new Promise((resolve) => setTimeout(resolve, waitTime));
+    nextAvailableTime = 0;
+    constructor(requestsPerMinute) {
+      if (typeof requestsPerMinute !== "number" || !Number.isFinite(requestsPerMinute) || requestsPerMinute <= 0) {
+        throw new RangeError(`requestsPerMinute must be a finite number > 0, got ${requestsPerMinute}`);
       }
-      this.lastRequestTime = Date.now();
+      this.minInterval = 6e4 / requestsPerMinute;
+    }
+async wait(signal) {
+      if (signal?.aborted) {
+        throw createAbortError(signal.reason);
+      }
+      const now = performance.now();
+      const scheduled = Math.max(now, this.nextAvailableTime);
+      this.nextAvailableTime = scheduled + this.minInterval;
+      const waitTime = scheduled - now;
+      if (waitTime <= 0) {
+        return;
+      }
+      await new Promise((resolve, reject) => {
+        let timer;
+        const onAbort = () => {
+          if (timer !== void 0) {
+            clearTimeout(timer);
+          }
+          reject(createAbortError(signal?.reason));
+        };
+        timer = setTimeout(() => {
+          signal?.removeEventListener("abort", onAbort);
+          resolve();
+        }, waitTime);
+        signal?.addEventListener("abort", onAbort, { once: true });
+      });
     }
 reset() {
-      this.lastRequestTime = 0;
+      this.nextAvailableTime = 0;
     }
   }
   class BatchTaskExecutor {
     pool;
     limiter;
-    constructor(maxConcurrency, requestsPerMinute) {
+    constructor(maxConcurrency = DEFAULTS.MAX_CONCURRENCY, requestsPerMinute = DEFAULTS.REQUESTS_PER_MINUTE) {
       this.pool = new ConcurrentPool(maxConcurrency);
       this.limiter = new RateLimiter(requestsPerMinute);
     }
-async executeAll(tasks, onProgress) {
-      const results = [];
+async executeAll(tasks, options = {}) {
+      const { signal, onProgress } = options;
+      const total = tasks.length;
+      if (total === 0) {
+        return {
+          results: [],
+          completed: 0,
+          total: 0,
+          aborted: Boolean(signal?.aborted)
+        };
+      }
+      const results = Array.from({ length: total });
       let completed = 0;
+      let aborted = Boolean(signal?.aborted);
+      const notifyProgress = () => {
+        if (!onProgress) {
+          return;
+        }
+        try {
+          onProgress(completed, total);
+        } catch {
+        }
+      };
       const promises = tasks.map(
         (task, index) => this.pool.add(async () => {
-          await this.limiter.wait();
-          const result = await task();
-          results[index] = result;
-          completed++;
-          if (onProgress) {
-            onProgress(completed, tasks.length);
+          if (signal?.aborted) {
+            aborted = true;
+            throw createAbortError(signal.reason);
           }
-          return result;
-        })
+          await this.limiter.wait(signal);
+          if (signal?.aborted) {
+            aborted = true;
+            throw createAbortError(signal.reason);
+          }
+          return task();
+        }, signal).then(
+          (value) => {
+            results[index] = { status: "fulfilled", value };
+            completed++;
+            notifyProgress();
+          },
+          (reason) => {
+            if (signal?.aborted) {
+              aborted = true;
+            }
+            results[index] = { status: "rejected", reason };
+            completed++;
+            notifyProgress();
+          }
+        )
       );
       await Promise.all(promises);
-      await this.pool.waitAll();
-      return results;
+      return {
+        results,
+        completed,
+        total,
+        aborted
+      };
     }
 async waitAll() {
       await this.pool.waitAll();
     }
   }
+  function throwIfAborted(signal) {
+    if (!signal?.aborted) {
+      return;
+    }
+    const reason = signal.reason;
+    if (typeof DOMException !== "undefined" && reason instanceof DOMException && reason.name === "AbortError") {
+      throw reason;
+    }
+    const message = reason instanceof Error && reason.message ? reason.message : typeof reason === "string" && reason ? reason : "The operation was aborted.";
+    throw new DOMException(message, "AbortError");
+  }
   class BaseSiteAdapter {
-async loadUserTorrents(userid, allData, ledlist) {
+async loadUserTorrents(userid, options) {
+      const signal = options?.signal;
+      const maxPages = Math.max(1, Math.floor(options?.maxPages ?? DEFAULTS.MAX_PAGES));
+      const claimableSet = new Set();
+      const claimedSet = new Set();
+      const parser = new DOMParser();
       let page = 0;
+      let pagesLoaded = 0;
       let hasMore = true;
-      do {
-        const html = await this.fetchPageData(page, userid);
-        const parser = new DOMParser();
+      while (hasMore && pagesLoaded < maxPages) {
+        throwIfAborted(signal);
+        options?.onPageProgress?.(page + 1);
+        const html = await this.fetchPageData(page, userid, signal);
+        throwIfAborted(signal);
         const doc = parser.parseFromString(html, "text/html");
-        this.parsePageData(html, allData, ledlist);
+        this.parsePageData(doc, claimableSet, claimedSet);
+        pagesLoaded++;
         hasMore = this.hasNextPage(doc, page + 1, userid);
         page++;
-      } while (hasMore);
-    }
-async handleLedTorrent(arr, ui, stats) {
-      if (arr.length === 0) {
-        ui.addMessage("没有需要操作的种子");
-        ui.flush();
-        return;
       }
-      const executor = new BatchTaskExecutor(5, 35);
-      const tasks = arr.map((id) => () => this.claimOneTorrent(id));
-      await executor.executeAll(
-        tasks,
-        (current, total) => {
+      return {
+        claimableIds: Array.from(claimableSet),
+        claimedIds: Array.from(claimedSet),
+        pagesLoaded
+      };
+    }
+async executeBatch(ids, ui, executeOne, options) {
+      const stats = {};
+      const signal = options?.signal;
+      if (ids.length === 0) {
+        ui.addMessage("没有需要操作的种子", "info");
+        ui.flush();
+        return {
+          stats,
+          total: 0,
+          completed: 0,
+          aborted: Boolean(signal?.aborted)
+        };
+      }
+      const executor = new BatchTaskExecutor(
+        options?.maxConcurrency ?? DEFAULTS.MAX_CONCURRENCY,
+        options?.requestsPerMinute ?? DEFAULTS.REQUESTS_PER_MINUTE
+      );
+      const tasks = ids.map((id) => () => executeOne(id, signal));
+      const batchResult = await executor.executeAll(tasks, {
+        signal,
+        onProgress: (current, total) => {
           ui.updateProgress(current, total);
         }
-      );
-      const results = await Promise.allSettled(
-        arr.map((id) => this.claimOneTorrent(id))
-      );
-      results.forEach((result) => {
-        if (result.status === "fulfilled") {
-          const msg = result.value;
-          stats[msg] = (stats[msg] || 0) + 1;
-        } else {
-          stats["操作失败"] = (stats["操作失败"] || 0) + 1;
-        }
       });
+      for (const result of batchResult.results) {
+        if (result.status === "fulfilled") {
+          const message = result.value;
+          stats[message] = (stats[message] ?? 0) + 1;
+        } else if (!isAbortError(result.reason)) {
+          stats["操作失败"] = (stats["操作失败"] ?? 0) + 1;
+          ui.addMessage(`操作失败：${getErrorMessage(result.reason)}`, "warning");
+        }
+      }
       ui.showStats(stats);
+      ui.flush();
+      return {
+        stats,
+        total: batchResult.total,
+        completed: batchResult.completed,
+        aborted: batchResult.aborted
+      };
+    }
+async handleLedTorrent(ids, ui, options) {
+      return this.executeBatch(
+        ids,
+        ui,
+        (id, signal) => this.claimOneTorrent(id, signal),
+        options
+      );
     }
   }
   class DOMHelper {
-static checkNextPage(doc, selector) {
-      const nextLink = doc.querySelector(selector);
-      return nextLink !== null;
-    }
 static getAttr(element, attrName, defaultValue = "") {
-      return element.getAttribute(attrName) || defaultValue;
+      return element.getAttribute(attrName) ?? defaultValue;
     }
 static textContains(element, searchText) {
-      return element.textContent?.includes(searchText) || false;
+      return element.textContent?.includes(searchText) ?? false;
     }
 static isVisible(element) {
+      if (element.hasAttribute("hidden") || Boolean(element.hidden)) {
+        return false;
+      }
+      if (element.classList.contains("hidden")) {
+        return false;
+      }
       const style = element.style;
-      return style.display !== "none";
+      return style?.display !== "none";
     }
   }
-  const API_PATHS = {
-AJAX: "/ajax.php",
-USER_TORRENT_LIST_AJAX: "getusertorrentlistajax.php",
-CLAIM_HISTORY: "claim.php",
-PTER_USER_TORRENT_LIST: "getusertorrentlist.php",
-SSD_ADOPT: "/adopt.php"
-  };
-  const TEXT_RESPONSE_APIS = [
-    API_PATHS.USER_TORRENT_LIST_AJAX,
-    API_PATHS.CLAIM_HISTORY,
-    API_PATHS.PTER_USER_TORRENT_LIST
-  ];
-  async function fetchWithTimeout(input, init, timeout = 1e5) {
-    return Promise.race([
-      fetch(input, init),
-      new Promise(
-        (_, reject) => setTimeout(() => reject(new Error("Request Timeout")), timeout)
-      )
-    ]);
-  }
-  function buildURL(url, params) {
-    let fullUrl = url;
-    if (params) {
-      const searchParams = new URLSearchParams();
-      Object.keys(params).forEach((key) => {
-        if (params[key] !== void 0 && params[key] !== null) {
-          searchParams.append(key, params[key]);
-        }
-      });
-      const queryString = searchParams.toString();
-      if (queryString) {
-        fullUrl += (fullUrl.includes("?") ? "&" : "?") + queryString;
-      }
+  function getFallbackOrigin$1() {
+    const origin = globalThis.location?.origin;
+    if (origin && origin !== "null") {
+      return origin;
     }
-    return fullUrl;
+    return "http://localhost";
   }
-  async function request(url, options = {}) {
-    const { method = "GET", headers = {}, body, timeout, params } = options;
-    try {
-      const response = await fetchWithTimeout(
-        method === "GET" ? buildURL(url, params) : url,
-        {
-          method,
-          headers,
-          body
-        },
-        timeout
-      );
-      if (TEXT_RESPONSE_APIS.some((api) => url.includes(api))) {
-        return await response.text();
-      }
-      return await response.json();
-    } catch (error) {
-      console.error("Fetch error: ", error);
-      return error;
+  function getvl(name, search = globalThis.location?.search ?? "") {
+    return new URLSearchParams(search).get(name) ?? "";
+  }
+  function isValidNumericId(id) {
+    return /^\d+$/.test(id);
+  }
+  function hasNextPageLink(doc, expectedParams, pathnameIncludes) {
+    const entries = Object.entries(expectedParams);
+    if (entries.length === 0) {
+      return false;
     }
-  }
-  function getNPHPLedTorrent(id, type) {
-    const body = new FormData();
-    if (type === "addClaim") {
-      body.append("action", "addClaim");
-      body.append("params[torrent_id]", `${id}`);
-    } else {
-      body.append("action", "removeClaim");
-      body.append("params[id]", `${id}`);
-    }
-    return request(API_PATHS.AJAX, {
-      method: "POST",
-      body
-    });
-  }
-  async function getNPHPUsertorrentlistajax(params) {
-    return request(
-      API_PATHS.USER_TORRENT_LIST_AJAX,
-      {
-        method: "GET",
-        params
+    const baseOrigin = getFallbackOrigin$1();
+    const links = Array.from(doc.querySelectorAll("a[href]"));
+    for (const link of links) {
+      const href = link.getAttribute("href");
+      if (!href) {
+        continue;
       }
-    );
-  }
-  async function getNPHPUsertorrentHistory(params) {
-    return request(API_PATHS.CLAIM_HISTORY, {
-      method: "GET",
-      params
-    });
-  }
-  async function getNPHPPterUsertorrentlistajax(params) {
-    return request(
-      API_PATHS.PTER_USER_TORRENT_LIST,
-      {
-        method: "GET",
-        params
-      }
-    );
-  }
-  function getNPHPPterLedTorrent(id) {
-    const body = new FormData();
-    return request(id, {
-      method: "POST",
-      body
-    });
-  }
-  function getSSDLedTorrent(id) {
-    const body = new FormData();
-    body.append("action", "add");
-    body.append("id", `${id}`);
-    return request(API_PATHS.SSD_ADOPT, {
-      method: "POST",
-      body
-    });
-  }
-  async function handleLedTorrent(arr, button, json, type) {
-    for (let i = 0; i < arr.length; i++) {
-      button.innerHTML = `努力再努力 ${arr.length} / ${i + 1}`;
+      let parsed;
       try {
-        const data = await getNPHPLedTorrent(arr[i], type);
-        const msg = data.msg || "领种接口返回信息错误";
-        json[msg] = (json[msg] || 0) + 1;
-      } catch (error) {
-        console.error("handleLedTorrent error: ", error);
-      }
-    }
-  }
-  async function loadUserTorrents(userid, allData, ledlist) {
-    let page = 0;
-    let hasMore = true;
-    do {
-      const details = await getNPHPUsertorrentlistajax({
-        page,
-        userid,
-        type: "seeding"
-      });
-      const parser = new DOMParser();
-      const doc = parser.parseFromString(details, "text/html");
-      const tdList = doc.querySelectorAll("td");
-      tdList.forEach((v) => {
-        const buttons = v.querySelectorAll("button");
-        if (buttons.length > 0) {
-          const {
-            textContent: innerText0,
-            style: { display: display0 }
-          } = buttons[0];
-          const torrent_id = buttons[0].getAttribute("data-torrent_id");
-          const {
-            textContent: innerText1,
-            style: { display: display1 }
-          } = buttons[1];
-          if ((innerText0?.includes("领") || innerText0?.includes("領")) && display1 === "none" && torrent_id && !allData.includes(torrent_id)) {
-            allData.push(torrent_id);
-          }
-          if (display0 === "none" && (innerText1?.includes("弃") || innerText1?.includes("棄")) && !ledlist.includes(torrent_id)) {
-            ledlist.push(torrent_id);
-          }
-        }
-      });
-      page++;
-      hasMore = checkForNextPage(
-        doc,
-        `a[href*="getusertorrentlistajax.php?page=${page}"]`
-      );
-    } while (hasMore);
-  }
-  async function loadUserTorrentsHistory(uid, allData, ledlist) {
-    let page = 0;
-    let hasMore = true;
-    do {
-      const details = await getNPHPUsertorrentHistory({
-        page,
-        uid
-      });
-      const parser = new DOMParser();
-      const doc = parser.parseFromString(details, "text/html");
-      const tdList = doc.querySelectorAll("#claim-table td");
-      tdList.forEach((v) => {
-        const buttons = v.querySelectorAll("button");
-        if (buttons.length > 0) {
-          const {
-            style: { display: display0 }
-          } = buttons[0];
-          const torrent_id = buttons[1].getAttribute("data-torrent_id");
-          const claim_id = buttons[1].getAttribute("data-claim_id");
-          const { textContent: innerText1 } = buttons[1];
-          if (display0 === "none" && (innerText1?.includes("弃") || innerText1?.includes("棄")) && !ledlist.includes(torrent_id) && !allData.includes(claim_id)) {
-            allData.push(claim_id);
-          }
-        }
-      });
-      page++;
-      hasMore = checkForNextPage(doc, `a[href*="?uid=${uid}&page=${page}"]`);
-    } while (hasMore);
-  }
-  class PterSiteAdapter extends BaseSiteAdapter {
-    siteName = "猫站";
-    async fetchPageData(page, userid) {
-      return getNPHPPterUsertorrentlistajax({
-        page,
-        userid,
-        type: "seeding"
-      });
-    }
-    parsePageData(html, allData, ledlist) {
-      const parser = new DOMParser();
-      const doc = parser.parseFromString(html, "text/html");
-      const claimDoms = doc.querySelectorAll(".claim-confirm");
-      const removeDoms = doc.querySelectorAll(".remove-confirm");
-      claimDoms.forEach((v) => {
-        const id = DOMHelper.getAttr(v, "data-url");
-        if (id && !allData.includes(id)) {
-          allData.push(id);
-        }
-      });
-      removeDoms.forEach((v) => {
-        const id = DOMHelper.getAttr(v, "data-url");
-        if (id && !ledlist.includes(id)) {
-          ledlist.push(id);
-        }
-      });
-    }
-    hasNextPage(doc, page, userid) {
-      return DOMHelper.checkNextPage(
-        doc,
-        `a[href*="?userid=${userid}&type=seeding&page=${page}"]`
-      );
-    }
-    async claimOneTorrent(id) {
-      try {
-        const data = await getNPHPPterLedTorrent(id);
-        return data ? "领取成功" : "领取失败";
+        parsed = new URL(href, baseOrigin);
       } catch {
-        console.error("handleLedPterTorrent error: ");
-        return "领取失败";
+        continue;
+      }
+      if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+        continue;
+      }
+      if (pathnameIncludes && !parsed.pathname.includes(pathnameIncludes)) {
+        continue;
+      }
+      const matched = entries.every(
+        ([key, value]) => parsed.searchParams.get(key) === String(value)
+      );
+      if (matched) {
+        return true;
       }
     }
+    return false;
   }
-  const pterAdapter = new PterSiteAdapter();
-  async function loadPterUserTorrents(userid, allData, ledlist) {
-    await pterAdapter.loadUserTorrents(userid, allData, ledlist);
+  function isAbandonButton(button) {
+    const text = button.textContent?.trim() ?? "";
+    return text.includes("弃") || text.includes("棄") || /remove|abandon/i.test(text);
   }
-  async function handleLedPterTorrent(arr, button, json) {
-    const messageList = button.nextElementSibling;
-    const ui = {
-      updateButton: (text) => {
-        button.textContent = text;
-      },
-      updateProgress: (current, total) => {
-        button.textContent = `努力再努力 ${total} / ${current}`;
-      },
-      addMessage: (message) => {
-        const li = document.createElement("li");
-        li.textContent = message;
-        messageList.appendChild(li);
-      },
-      flush: () => {
-      },
-      clearMessages: () => {
-        messageList.innerHTML = "";
-      },
-      showStats: (stats) => {
-        messageList.innerHTML = Object.entries(stats).map(([key, value]) => `<li>${key}: ${value}</li>`).join("");
-      },
-      setDisabled: (disabled) => {
-        button.disabled = disabled;
-      }
-    };
-    await pterAdapter.handleLedTorrent(arr, ui, json);
+  function isClaimButton(button) {
+    const text = button.textContent?.trim() ?? "";
+    if (/remove|abandon/i.test(text)) {
+      return false;
+    }
+    return text.includes("领") || text.includes("領") || /claim/i.test(text);
   }
-  class SpringSiteAdapter extends BaseSiteAdapter {
-    siteName = "春天站";
-    async fetchPageData(page, userid) {
+  class CommonSiteAdapter extends BaseSiteAdapter {
+    siteName = "通用站点";
+    async fetchPageData(page, userid, signal) {
       return getNPHPUsertorrentlistajax({
         page,
         userid,
         type: "seeding"
-      });
+      }, signal);
     }
-    parsePageData(html, allData, ledlist) {
-      const parser = new DOMParser();
-      const doc = parser.parseFromString(html, "text/html");
-      const claimDoms = doc.querySelectorAll(".btn");
-      const removeDoms = doc.querySelectorAll(".nowrap");
-      claimDoms.forEach((v) => {
-        const id = DOMHelper.getAttr(v, "id", "").replace("btn", "");
-        if (id && !allData.includes(id)) {
-          allData.push(id);
+    parsePageData(doc, claimableSet, claimedSet) {
+      const tdList = Array.from(doc.querySelectorAll("td"));
+      for (const td of tdList) {
+        const buttons = td.querySelectorAll("button");
+        if (buttons.length < 2) {
+          continue;
         }
-      });
-      removeDoms.forEach((v) => {
-        if (v.innerHTML === "已认领") {
-          const id = DOMHelper.getAttr(v, "id", "").replace("btn", "");
-          if (id && !ledlist.includes(id)) {
-            ledlist.push(id);
+        const claimButton = buttons[0];
+        const abandonButton = buttons[1];
+        const torrentId = claimButton.getAttribute("data-torrent_id")?.trim() || abandonButton.getAttribute("data-torrent_id")?.trim() || "";
+        if (!torrentId) {
+          continue;
+        }
+        if (isClaimButton(claimButton) && !DOMHelper.isVisible(abandonButton)) {
+          claimableSet.add(torrentId);
+        }
+        if (!DOMHelper.isVisible(claimButton) && isAbandonButton(abandonButton)) {
+          claimedSet.add(torrentId);
+        }
+      }
+    }
+    hasNextPage(doc, nextPage) {
+      return hasNextPageLink(doc, { page: nextPage }, "getusertorrentlistajax.php");
+    }
+    async claimOneTorrent(torrentId, signal) {
+      const data = await addNPHPClaim(torrentId, signal);
+      return data.msg || (data.ret === 0 ? "领取成功" : "领取失败");
+    }
+async loadAbandonCandidates(uid, seedingClaimedIds, options) {
+      const signal = options?.signal;
+      const maxPages = Math.max(1, Math.floor(options?.maxPages ?? DEFAULTS.MAX_PAGES));
+      const abandonClaimIds = new Set();
+      const parser = new DOMParser();
+      let page = 0;
+      let pagesLoaded = 0;
+      let hasMore = true;
+      while (hasMore && pagesLoaded < maxPages) {
+        throwIfAborted(signal);
+        options?.onPageProgress?.(page + 1);
+        const html = await getNPHPUsertorrentHistory({ page, uid }, signal);
+        throwIfAborted(signal);
+        const doc = parser.parseFromString(html, "text/html");
+        const tdList = Array.from(doc.querySelectorAll("#claim-table td"));
+        for (const td of tdList) {
+          const buttons = td.querySelectorAll("button");
+          if (buttons.length < 2) {
+            continue;
+          }
+          const claimButton = buttons[0];
+          const abandonButton = buttons[1];
+          const torrentId = abandonButton.getAttribute("data-torrent_id")?.trim() ?? "";
+          const claimId = abandonButton.getAttribute("data-claim_id")?.trim() ?? "";
+          if (!torrentId || !claimId) {
+            continue;
+          }
+          if (!DOMHelper.isVisible(claimButton) && isAbandonButton(abandonButton) && !seedingClaimedIds.has(torrentId)) {
+            abandonClaimIds.add(claimId);
           }
         }
-      });
+        pagesLoaded++;
+        hasMore = hasNextPageLink(doc, { uid, page: page + 1 });
+        page++;
+      }
+      return Array.from(abandonClaimIds);
     }
-    hasNextPage(doc, page, userid) {
-      return DOMHelper.checkNextPage(
-        doc,
-        `a[href*="?userid=${userid}&type=seeding&page=${page}"]`
+async abandonTorrents(claimIds, ui, options) {
+      return this.executeBatch(
+        claimIds,
+        ui,
+        async (claimId, signal) => {
+          const data = await removeNPHPClaim(claimId, signal);
+          return data.msg || (data.ret === 0 ? "放弃成功" : "放弃失败");
+        },
+        options
       );
     }
-    async claimOneTorrent(id) {
-      try {
-        const data = await getSSDLedTorrent(id);
-        return data && data.ret === 0 ? "领取成功" : "领取失败";
-      } catch {
-        console.error("handleLedSpringsundayTorrent error: ");
-        return "领取失败";
+  }
+  const commonAdapter = new CommonSiteAdapter();
+  class PterSiteAdapter extends BaseSiteAdapter {
+    siteName = "猫站";
+    async fetchPageData(page, userid, signal) {
+      return getNPHPPterUsertorrentlistajax({
+        page,
+        userid,
+        type: "seeding",
+        do_ajax: 1
+      }, signal);
+    }
+    parsePageData(doc, claimableSet, claimedSet) {
+      const claimDoms = Array.from(doc.querySelectorAll(".claim-confirm"));
+      for (const el of claimDoms) {
+        const claimUrl = DOMHelper.getAttr(el, "data-url").trim();
+        if (claimUrl) {
+          claimableSet.add(claimUrl);
+        }
       }
+      const removeDoms = Array.from(doc.querySelectorAll(".remove-confirm"));
+      for (const el of removeDoms) {
+        const removeUrl = DOMHelper.getAttr(el, "data-url").trim();
+        if (removeUrl) {
+          claimedSet.add(removeUrl);
+        }
+      }
+    }
+    hasNextPage(doc, nextPage, userid) {
+      return hasNextPageLink(doc, { userid, type: "seeding", page: nextPage });
+    }
+    async claimOneTorrent(claimUrl, signal) {
+      const result = await claimPterTorrent(claimUrl, signal);
+      return result.message;
+    }
+  }
+  const pterAdapter = new PterSiteAdapter();
+  const BTN_ID_PATTERN = /^btn(\d+)$/;
+  function getFallbackOrigin() {
+    const origin = globalThis.location?.origin;
+    if (origin && origin !== "null") {
+      return origin;
+    }
+    return "http://localhost";
+  }
+  function extractBtnTorrentId(el) {
+    const rawId = DOMHelper.getAttr(el, "id").trim();
+    const match = BTN_ID_PATTERN.exec(rawId);
+    return match ? match[1] : "";
+  }
+  function extractClaimedTorrentId(el) {
+    const fromBtnId = extractBtnTorrentId(el);
+    if (fromBtnId) {
+      return fromBtnId;
+    }
+    const fromDataId = DOMHelper.getAttr(el, "data-id").trim();
+    if (isValidNumericId(fromDataId)) {
+      return fromDataId;
+    }
+    const detailsLink = el.closest("tr")?.querySelector('a[href*="details.php"]');
+    const href = detailsLink?.getAttribute("href");
+    if (!href) {
+      return "";
+    }
+    try {
+      const parsed = new URL(href, getFallbackOrigin());
+      const id = parsed.searchParams.get("id")?.trim() ?? "";
+      return isValidNumericId(id) ? id : "";
+    } catch {
+      return "";
+    }
+  }
+  class SpringSiteAdapter extends BaseSiteAdapter {
+    siteName = "春天站";
+    async fetchPageData(page, userid, signal) {
+      return getNPHPUsertorrentlistajax({
+        page,
+        userid,
+        type: "seeding"
+      }, signal);
+    }
+    parsePageData(doc, claimableSet, claimedSet) {
+      const claimDoms = Array.from(doc.querySelectorAll('.btn[id^="btn"]'));
+      for (const el of claimDoms) {
+        const id = extractBtnTorrentId(el);
+        if (id && isValidNumericId(id)) {
+          claimableSet.add(id);
+        }
+      }
+      const nowrapDoms = Array.from(doc.querySelectorAll(".nowrap"));
+      for (const el of nowrapDoms) {
+        if (el.textContent?.trim() !== "已认领") {
+          continue;
+        }
+        const id = extractClaimedTorrentId(el);
+        if (id && isValidNumericId(id)) {
+          claimedSet.add(id);
+        }
+      }
+    }
+    hasNextPage(doc, nextPage, userid) {
+      return hasNextPageLink(doc, { userid, type: "seeding", page: nextPage });
+    }
+    async claimOneTorrent(id, signal) {
+      const data = await claimSSDTorrent(id, signal);
+      const msg = typeof data.msg === "string" ? data.msg.trim() : "";
+      return msg || (data.ret === 0 ? "领取成功" : "领取失败");
     }
   }
   const springAdapter = new SpringSiteAdapter();
-  async function loadSpringsundayUserTorrents(userid, allData, ledlist) {
-    await springAdapter.loadUserTorrents(userid, allData, ledlist);
-  }
-  async function handleLedSpringsundayTorrent(arr, button, json) {
-    const messageList = button.nextElementSibling;
-    const ui = {
-      updateButton: (text) => {
-        button.textContent = text;
-      },
-      updateProgress: (current, total) => {
-        button.textContent = `努力再努力 ${total} / ${current}`;
-      },
-      addMessage: (message) => {
-        const li = document.createElement("li");
-        li.textContent = message;
-        messageList.appendChild(li);
-      },
-      flush: () => {
-      },
-      clearMessages: () => {
-        messageList.innerHTML = "";
-      },
-      showStats: (stats) => {
-        messageList.innerHTML = Object.entries(stats).map(([key, value]) => `<li>${key}: ${value}</li>`).join("");
-      },
-      setDisabled: (disabled) => {
-        button.disabled = disabled;
+  const panelStyles = '@charset "UTF-8";@keyframes lt-slide-in{0%{opacity:0;transform:translate(-10px)}to{opacity:1;transform:translate(0)}}@keyframes lt-pulse{0%,to{opacity:1;transform:scale(1)}50%{opacity:.5;transform:scale(.85)}}@keyframes lt-top-bubbles{0%{background-position:5% 90%,10% 90%,10% 90%,15% 90%,25% 90%,25% 90%,40% 90%,55% 90%,70% 90%}50%{background-position:0% 80%,0% 20%,10% 40%,20% 0%,30% 30%,22% 50%,50% 50%,65% 20%,90% 30%}to{background-position:0% 70%,0% 10%,10% 30%,20% -10%,30% 20%,22% 40%,50% 40%,65% 10%,90% 20%;background-size:0% 0%,0% 0%,0% 0%,0% 0%,0% 0%,0% 0%,0% 0%,0% 0%,0% 0%}}@keyframes lt-bottom-bubbles{0%{background-position:10% -10%,30% 10%,55% -10%,70% -10%,85% -10%,70% -10%,70% 0%}50%{background-position:0% 80%,20% 80%,45% 60%,60% 100%,75% 70%,95% 60%,105% 0%}to{background-position:0% 90%,20% 90%,45% 70%,60% 110%,75% 80%,95% 70%,110% 10%;background-size:0% 0%,0% 0%,0% 0%,0% 0%,0% 0%,0% 0%,0% 0%}}:host{all:initial;position:fixed;top:80px;left:20px;z-index:2147483000;display:block;font-family:-apple-system,BlinkMacSystemFont,Segoe UI,Roboto,PingFang SC,Microsoft YaHei,sans-serif;font-size:13px;line-height:1.5;color:#f8fafc;color-scheme:dark;box-sizing:border-box}:host([hidden]){display:none}*,*:before,*:after{box-sizing:border-box}[hidden]{display:none!important}.lt-panel{display:flex;flex-direction:column;gap:10px;width:300px;max-width:calc(100vw - 32px);max-height:calc(100vh - 96px);padding:12px;overflow:hidden;background:#0f172aeb;border:1px solid rgba(148,163,184,.24);border-radius:14px;box-shadow:0 18px 40px #0206178c,0 2px 10px #02061759;backdrop-filter:blur(12px);-webkit-backdrop-filter:blur(12px);color:#f8fafc;text-align:left}.lt-panel--collapsed{width:auto;max-width:calc(100vw - 32px);padding:8px 12px;gap:0;border-radius:999px}.lt-panel--collapsed .lt-body{display:none}.lt-header{display:flex;align-items:center;justify-content:space-between;gap:8px;min-width:0}.lt-title-group{display:flex;align-items:center;gap:8px;min-width:0;flex:1}.lt-status-dot{flex:0 0 auto;width:8px;height:8px;border-radius:999px;background:#94a3b8;box-shadow:0 0 0 2px #94a3b833;transition:background-color .25s ease,box-shadow .25s ease}.lt-panel[data-status=loading] .lt-status-dot,.lt-panel[data-status=running] .lt-status-dot{background:#38bdf8;box-shadow:0 0 0 2px #38bdf847;animation:lt-pulse 1.4s ease-in-out infinite}.lt-panel[data-status=cancelling] .lt-status-dot,.lt-panel[data-status=cancelled] .lt-status-dot{background:#eab308;box-shadow:0 0 0 2px #eab30847}.lt-panel[data-status=cancelling] .lt-status-dot{animation:lt-pulse 1s ease-in-out infinite}.lt-panel[data-status=success] .lt-status-dot{background:#22c55e;box-shadow:0 0 0 2px #22c55e47}.lt-panel[data-status=error] .lt-status-dot{background:#ef4444;box-shadow:0 0 0 2px #ef444447}.lt-title{margin:0;font-size:13px;font-weight:600;line-height:1.3;color:#f8fafc;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.lt-header-actions{display:flex;align-items:center;gap:6px;flex:0 0 auto}.lt-body{display:flex;flex-direction:column;gap:10px;min-height:0;flex:1;overflow:hidden}.lt-actions{display:flex;align-items:stretch;gap:8px}.lt-progress{display:flex;flex-direction:column;gap:6px;padding:9px 10px;background:#1e293be0;border:1px solid rgba(148,163,184,.24);border-radius:10px}.lt-progress-header{display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:12px;line-height:1.3}.lt-progress-label{color:#cbd5e1;font-weight:500;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.lt-progress-text{flex:0 0 auto;color:#f8fafc;font-variant-numeric:tabular-nums;font-weight:600}.lt-progress-track{width:100%;height:7px;overflow:hidden;border-radius:999px;background:#94a3b838}.lt-progress-fill{width:0%;height:100%;border-radius:999px;background:linear-gradient(90deg,#d4006c,#38bdf8);transition:width .25s ease}.lt-confirm{display:flex;flex-direction:column;gap:8px;padding:10px 11px;background:#7f1d1d47;border:1px solid rgba(239,68,68,.55);border-left:3px solid #ef4444;border-radius:10px}.lt-confirm-title{margin:0;font-size:13px;font-weight:600;line-height:1.35;color:#f8fafc}.lt-confirm-message{margin:0;font-size:12px;line-height:1.5;color:#e2e8f0;overflow-wrap:anywhere}.lt-confirm-actions{display:flex;align-items:center;justify-content:flex-end;gap:8px}@media(max-width:480px){:host{top:16px;left:16px}.lt-panel{width:calc(100vw - 32px);max-height:calc(100vh - 32px)}}@media(prefers-reduced-motion:reduce){.lt-panel,.lt-panel *,.lt-panel *:before,.lt-panel *:after{animation-duration:.01ms!important;animation-iteration-count:1!important;transition-duration:.01ms!important}}.lt-stats{display:flex;flex-wrap:wrap;gap:6px;margin:0;padding:0;list-style:none}.lt-stats:empty{display:none}.lt-stat-badge{display:inline-flex;align-items:center;gap:4px;margin:0;padding:3px 8px;background:#1e293be0;border:1px solid rgba(148,163,184,.24);border-radius:999px;font-size:11px;line-height:1.4;color:#cbd5e1;overflow-wrap:anywhere}.lt-stat-value{color:#f8fafc;font-weight:700;font-variant-numeric:tabular-nums}.lt-log-section{display:flex;flex-direction:column;gap:4px;min-height:0;flex:1}.lt-log-notice{margin:0;padding:2px 4px;font-size:11px;line-height:1.3;color:#94a3b8;text-align:center}.lt-log-list{margin:0;padding:0;list-style:none;max-height:280px;overflow-y:auto;overflow-x:hidden;scrollbar-width:thin;scrollbar-color:rgba(148,163,184,.45) transparent}.lt-log-list:empty{display:none}.lt-log-list:focus-visible{outline:2px solid #38bdf8;outline-offset:2px;border-radius:6px}.lt-log-list::-webkit-scrollbar{width:6px}.lt-log-list::-webkit-scrollbar-track{background:transparent}.lt-log-list::-webkit-scrollbar-thumb{background:#94a3b866;border-radius:3px}.lt-log-list::-webkit-scrollbar-thumb:hover{background:#94a3b8a6}.lt-log-item{margin:0 0 6px;padding:7px 10px;background:#1e293be0;border:1px solid rgba(148,163,184,.24);border-left:3px solid #38bdf8;border-radius:8px;color:#e2e8f0;font-size:12px;font-weight:500;line-height:1.45;list-style:none;overflow-wrap:anywhere}.lt-log-item:last-child{margin-bottom:0}.lt-log-item--animated{animation:lt-slide-in .25s ease-out}.lt-log-item--info{border-left-color:#38bdf8}.lt-log-item--success{border-left-color:#22c55e;color:#86efac}.lt-log-item--warning{border-left-color:#eab308;color:#fde047}.lt-log-item--error{border-left-color:#ef4444;color:#fca5a5}.lt-btn{position:relative;isolation:isolate;display:inline-flex;align-items:center;justify-content:center;flex:1;min-width:0;min-height:38px;margin:0;padding:9px 14px;appearance:none;border:1px solid transparent;border-radius:10px;background:linear-gradient(135deg,#d4006c,#a30052);box-shadow:0 4px 14px #a3005261;color:#f8fafc;font-family:inherit;font-size:13px;font-weight:600;line-height:1.35;text-align:center;cursor:pointer;-webkit-user-select:none;user-select:none;overflow-wrap:anywhere;transition:transform .16s ease,box-shadow .25s ease,background .25s ease,border-color .16s ease,opacity .16s ease}.lt-btn:hover:not(:disabled){background:linear-gradient(135deg,#b8005d,#8c0046);box-shadow:0 6px 18px #a300527a;transform:translateY(-1px)}.lt-btn:active:not(:disabled){background:linear-gradient(135deg,#9e0050,#75003a);transform:scale(.98) translateY(0);box-shadow:0 2px 8px #75003a66}.lt-btn:disabled{opacity:.65;cursor:not-allowed;transform:none}.lt-btn:focus-visible{outline:2px solid #f8fafc;outline-offset:2px}.lt-btn:before,.lt-btn:after{position:absolute;left:-20%;z-index:-1;display:none;width:140%;height:100%;content:"";background-repeat:no-repeat;pointer-events:none}.lt-btn:before{top:-75%;background-image:radial-gradient(circle,#ff2d8f 20%,transparent 20%),radial-gradient(circle,transparent 20%,#ff2d8f 20%,transparent 30%),radial-gradient(circle,#ff2d8f 20%,transparent 20%),radial-gradient(circle,#ff2d8f 20%,transparent 20%),radial-gradient(circle,transparent 10%,#ff2d8f 15%,transparent 20%),radial-gradient(circle,#ff2d8f 20%,transparent 20%),radial-gradient(circle,#ff2d8f 20%,transparent 20%),radial-gradient(circle,#ff2d8f 20%,transparent 20%),radial-gradient(circle,#ff2d8f 20%,transparent 20%);background-size:10% 10%,20% 20%,15% 15%,20% 20%,18% 18%,10% 10%,15% 15%,10% 10%,18% 18%}.lt-btn:after{bottom:-75%;background-image:radial-gradient(circle,#ff2d8f 20%,transparent 20%),radial-gradient(circle,#ff2d8f 20%,transparent 20%),radial-gradient(circle,transparent 10%,#ff2d8f 15%,transparent 20%),radial-gradient(circle,#ff2d8f 20%,transparent 20%),radial-gradient(circle,#ff2d8f 20%,transparent 20%),radial-gradient(circle,#ff2d8f 20%,transparent 20%),radial-gradient(circle,#ff2d8f 20%,transparent 20%);background-size:15% 15%,20% 20%,18% 18%,20% 20%,15% 15%,10% 10%,20% 20%}.lt-btn--animate:before{display:block;animation:lt-top-bubbles ease-in-out .75s forwards}.lt-btn--animate:after{display:block;animation:lt-bottom-bubbles ease-in-out .75s forwards}.lt-btn--danger{background:linear-gradient(135deg,#dc2626,#991b1b);box-shadow:0 4px 14px #991b1b61}.lt-btn--danger:hover:not(:disabled){background:linear-gradient(135deg,#b91c1c,#7f1d1d);box-shadow:0 6px 18px #991b1b80}.lt-btn--danger:active:not(:disabled){background:linear-gradient(135deg,#7f1d1d 0% 100%)}.lt-btn--success{background:linear-gradient(135deg,#15803d,#166534);box-shadow:0 4px 12px #15803d59}.lt-btn--success:hover:not(:disabled){background:linear-gradient(135deg,#166534,#14532d);box-shadow:0 6px 16px #15803d73}.lt-btn--error{background:linear-gradient(135deg,#b91c1c,#7f1d1d);border-color:#ef44448c;box-shadow:0 4px 14px #991b1b61}.lt-btn--cancel,.lt-btn--secondary{flex:0 0 auto;background:#334155b8;border-color:#94a3b86b;box-shadow:none;color:#f8fafc;white-space:nowrap}.lt-btn--cancel:hover:not(:disabled),.lt-btn--secondary:hover:not(:disabled){background:#475569d9;box-shadow:none}.lt-btn--cancel:active:not(:disabled),.lt-btn--secondary:active:not(:disabled){background:#334155f2;box-shadow:none}.lt-btn--sm{flex:0 0 auto;min-height:30px;padding:5px 12px;font-size:12px;border-radius:6px}.lt-icon-btn{display:inline-flex;align-items:center;justify-content:center;min-width:24px;height:24px;margin:0;padding:0 6px;appearance:none;border:1px solid rgba(148,163,184,.24);border-radius:6px;background:#1e293be0;color:#cbd5e1;font-family:inherit;font-size:12px;font-weight:600;line-height:1;cursor:pointer;-webkit-user-select:none;user-select:none;transition:background-color .16s ease,border-color .16s ease,color .16s ease}.lt-icon-btn:hover:not(:disabled){background:#475569d9;border-color:#94a3b86b;color:#f8fafc}.lt-icon-btn:disabled{opacity:.45;cursor:not-allowed}.lt-icon-btn:focus-visible{outline:2px solid #f8fafc;outline-offset:2px}';
+  const DEFAULT_MAX_LOG_ITEMS = 200;
+  const ROOT_DATA_ATTR = "data-led-torrent-root";
+  const FLUSH_INTERVAL_MS = 50;
+  const FLUSH_BATCH_THRESHOLD = 30;
+  const ANIMATED_ITEM_THRESHOLD = 10;
+  const AUTO_SCROLL_THRESHOLD_PX = 24;
+  const ANIMATION_DURATION_MS = 750;
+  const ANIMATE_CLASS = "lt-btn--animate";
+  const BUSY_STATUSES = new Set(["loading", "running", "cancelling"]);
+  class UIManager {
+    elements;
+    maxLogItems;
+    messageQueue = [];
+    updateTimer = null;
+    trimmedCount = 0;
+    collapsed = false;
+    destroyed = false;
+    cancelHandler = null;
+    pendingConfirmResolve = null;
+    onCollapseClick = () => {
+      this.setCollapsed(!this.collapsed);
+    };
+    onClearClick = () => {
+      this.clearMessages();
+    };
+    onCancelClick = () => {
+      if (!this.cancelHandler)
+        return;
+      this.elements.cancelButton.disabled = true;
+      this.cancelHandler();
+    };
+    onConfirmOkClick = () => {
+      this.resolvePendingConfirm(true);
+    };
+    onConfirmCancelClick = () => {
+      this.resolvePendingConfirm(false);
+    };
+    onConfirmKeyDown = (event) => {
+      if (event.key === "Escape" && this.pendingConfirmResolve) {
+        event.stopPropagation();
+        this.resolvePendingConfirm(false);
       }
     };
-    await springAdapter.handleLedTorrent(arr, ui, json);
-  }
-  let loading = false;
-  function setupButtonListener(button, action) {
-    button.addEventListener("click", async (e) => {
-      if (loading) {
-        e.preventDefault();
+    constructor(elements, maxLogItems = DEFAULT_MAX_LOG_ITEMS) {
+      this.elements = elements;
+      this.maxLogItems = Math.max(1, Math.floor(maxLogItems));
+      this.elements.collapseButton.addEventListener("click", this.onCollapseClick);
+      this.elements.clearButton.addEventListener("click", this.onClearClick);
+      this.elements.cancelButton.addEventListener("click", this.onCancelClick);
+      this.elements.confirmOkButton.addEventListener("click", this.onConfirmOkClick);
+      this.elements.confirmCancelButton.addEventListener("click", this.onConfirmCancelClick);
+      this.elements.confirmContainer.addEventListener("keydown", this.onConfirmKeyDown);
+    }
+setTitle(title) {
+      this.elements.titleEl.textContent = title;
+      this.elements.panel.setAttribute("aria-label", title);
+    }
+setStatus(status, buttonText) {
+      const isBusy = BUSY_STATUSES.has(status);
+      const { panel, button } = this.elements;
+      panel.dataset.status = status;
+      button.setAttribute("aria-busy", String(isBusy));
+      button.disabled = isBusy;
+      button.classList.toggle("lt-btn--success", status === "success");
+      button.classList.toggle("lt-btn--error", status === "error");
+      if (buttonText !== void 0) {
+        this.updateButton(buttonText);
+      }
+    }
+updateButton(text) {
+      this.elements.button.textContent = text;
+    }
+updateProgress(current, total, label) {
+      const safeTotal = Number.isFinite(total) ? Math.max(0, Math.floor(total)) : 0;
+      const rawCurrent = Number.isFinite(current) ? Math.max(0, Math.floor(current)) : 0;
+      const safeCurrent = safeTotal > 0 ? Math.min(rawCurrent, safeTotal) : rawCurrent;
+      const percent = safeTotal > 0 ? Math.round(safeCurrent / safeTotal * 100) : 0;
+      const formatted = `${safeCurrent} / ${safeTotal} (${percent}%)`;
+      const { progressContainer, progressBar, progressFill, progressLabel, progressText } = this.elements;
+      progressContainer.hidden = false;
+      progressText.textContent = formatted;
+      if (label !== void 0) {
+        progressLabel.textContent = label;
+      }
+      progressFill.style.width = `${percent}%`;
+      progressBar.setAttribute("aria-valuemin", "0");
+      progressBar.setAttribute("aria-valuemax", String(safeTotal));
+      progressBar.setAttribute("aria-valuenow", String(safeCurrent));
+      progressBar.setAttribute("aria-valuetext", formatted);
+    }
+addMessage(message, level = "info") {
+      if (this.destroyed)
+        return;
+      this.messageQueue.push({ message, level });
+      if (this.messageQueue.length >= FLUSH_BATCH_THRESHOLD) {
+        this.flush();
         return;
       }
-      loading = true;
-      ButtonAnimator.animate(e);
-      button.disabled = true;
-      button.textContent = "开始工作，为了网站和你自己的电脑速度调的很慢~~~";
-      try {
-        await action();
-      } catch (error) {
-        console.error("Error: ", error);
-        button.textContent = error.message;
-      } finally {
-        loading = false;
-        button.disabled = false;
+      if (this.updateTimer === null) {
+        this.updateTimer = window.setTimeout(() => {
+          this.flushMessages();
+        }, FLUSH_INTERVAL_MS);
       }
+    }
+flush() {
+      if (this.updateTimer !== null) {
+        clearTimeout(this.updateTimer);
+        this.updateTimer = null;
+      }
+      this.flushMessages();
+    }
+clearMessages() {
+      if (this.updateTimer !== null) {
+        clearTimeout(this.updateTimer);
+        this.updateTimer = null;
+      }
+      this.messageQueue = [];
+      this.trimmedCount = 0;
+      this.elements.messageList.replaceChildren();
+      this.updateLogNotice();
+    }
+showStats(stats) {
+      const fragment = document.createDocumentFragment();
+      for (const [key, value] of Object.entries(stats)) {
+        const item = document.createElement("li");
+        item.className = "lt-stat-badge";
+        const labelEl = document.createElement("span");
+        labelEl.textContent = `${key}:`;
+        const valueEl = document.createElement("strong");
+        valueEl.className = "lt-stat-value";
+        valueEl.textContent = String(value);
+        item.appendChild(labelEl);
+        item.appendChild(valueEl);
+        fragment.appendChild(item);
+      }
+      this.elements.statsList.replaceChildren(fragment);
+    }
+setDisabled(disabled) {
+      this.elements.button.disabled = disabled;
+    }
+setOnCancel(handler) {
+      this.cancelHandler = handler;
+      this.elements.cancelButton.hidden = handler === null;
+      this.elements.cancelButton.disabled = false;
+    }
+requestConfirm(options) {
+      if (this.destroyed) {
+        return Promise.resolve(false);
+      }
+      if (this.pendingConfirmResolve) {
+        this.resolvePendingConfirm(false);
+      }
+      if (this.collapsed) {
+        this.setCollapsed(false);
+      }
+      const { confirmContainer, confirmTitle, confirmMessage, confirmOkButton, confirmCancelButton } = this.elements;
+      confirmTitle.textContent = options.title;
+      confirmMessage.textContent = options.message;
+      confirmOkButton.textContent = options.confirmText ?? "确认";
+      confirmCancelButton.textContent = options.cancelText ?? "取消";
+      confirmOkButton.classList.toggle("lt-btn--danger", Boolean(options.danger));
+      confirmContainer.hidden = false;
+      const focusTarget = options.danger ? confirmCancelButton : confirmOkButton;
+      focusTarget.focus();
+      return new Promise((resolve) => {
+        this.pendingConfirmResolve = resolve;
+      });
+    }
+getButton() {
+      return this.elements.button;
+    }
+getHost() {
+      return this.elements.host;
+    }
+getMessageList() {
+      return this.elements.messageList;
+    }
+destroy() {
+      if (this.destroyed)
+        return;
+      this.destroyed = true;
+      if (this.updateTimer !== null) {
+        clearTimeout(this.updateTimer);
+        this.updateTimer = null;
+      }
+      this.messageQueue = [];
+      this.resolvePendingConfirm(false);
+      this.cancelHandler = null;
+      ButtonAnimator.cancel(this.elements.button);
+      ButtonAnimator.cancel(this.elements.cancelButton);
+      this.elements.collapseButton.removeEventListener("click", this.onCollapseClick);
+      this.elements.clearButton.removeEventListener("click", this.onClearClick);
+      this.elements.cancelButton.removeEventListener("click", this.onCancelClick);
+      this.elements.confirmOkButton.removeEventListener("click", this.onConfirmOkClick);
+      this.elements.confirmCancelButton.removeEventListener("click", this.onConfirmCancelClick);
+      this.elements.confirmContainer.removeEventListener("keydown", this.onConfirmKeyDown);
+      this.elements.host.remove();
+    }
+    flushMessages() {
+      this.updateTimer = null;
+      if (this.messageQueue.length === 0)
+        return;
+      const { messageList } = this.elements;
+      const shouldScroll = this.isNearBottom(messageList);
+      let batch = this.messageQueue;
+      this.messageQueue = [];
+      if (batch.length > this.maxLogItems) {
+        const overflow = batch.length - this.maxLogItems;
+        this.trimmedCount += overflow;
+        batch = batch.slice(overflow);
+        messageList.replaceChildren();
+      }
+      const animate = batch.length <= ANIMATED_ITEM_THRESHOLD;
+      const fragment = document.createDocumentFragment();
+      for (const entry of batch) {
+        fragment.appendChild(UICreator.createMessageItem(entry.message, entry.level, animate));
+      }
+      messageList.appendChild(fragment);
+      while (messageList.childElementCount > this.maxLogItems && messageList.firstElementChild) {
+        messageList.firstElementChild.remove();
+        this.trimmedCount += 1;
+      }
+      this.updateLogNotice();
+      if (shouldScroll) {
+        messageList.scrollTop = messageList.scrollHeight;
+      }
+    }
+    isNearBottom(element) {
+      if (element.scrollHeight <= element.clientHeight)
+        return true;
+      return element.scrollHeight - element.scrollTop - element.clientHeight <= AUTO_SCROLL_THRESHOLD_PX;
+    }
+    updateLogNotice() {
+      const { logNotice } = this.elements;
+      if (this.trimmedCount > 0) {
+        logNotice.hidden = false;
+        logNotice.textContent = `已省略 ${this.trimmedCount} 条更早日志`;
+      } else {
+        logNotice.hidden = true;
+        logNotice.textContent = "";
+      }
+    }
+    setCollapsed(collapsed) {
+      this.collapsed = collapsed;
+      const { panel, collapseButton } = this.elements;
+      panel.classList.toggle("lt-panel--collapsed", collapsed);
+      collapseButton.setAttribute("aria-expanded", String(!collapsed));
+      collapseButton.setAttribute("aria-label", collapsed ? "展开面板" : "折叠面板");
+      collapseButton.title = collapsed ? "展开面板" : "折叠面板";
+      collapseButton.textContent = collapsed ? "+" : "−";
+    }
+    resolvePendingConfirm(confirmed) {
+      const resolve = this.pendingConfirmResolve;
+      this.pendingConfirmResolve = null;
+      this.elements.confirmContainer.hidden = true;
+      if (resolve) {
+        resolve(confirmed);
+      }
+    }
+  }
+  class UICreator {
+static createPanel() {
+      const host = document.createElement("div");
+      host.setAttribute(ROOT_DATA_ATTR, "true");
+      const shadowRoot = host.attachShadow({ mode: "open" });
+      const styleEl = document.createElement("style");
+      styleEl.textContent = panelStyles;
+      const panel = document.createElement("section");
+      panel.className = "lt-panel";
+      panel.dataset.status = "idle";
+      panel.setAttribute("role", "region");
+      panel.setAttribute("aria-label", "LED Torrent 操作面板");
+      const header = document.createElement("header");
+      header.className = "lt-header";
+      const titleGroup = document.createElement("div");
+      titleGroup.className = "lt-title-group";
+      const statusDot = document.createElement("span");
+      statusDot.className = "lt-status-dot";
+      statusDot.setAttribute("aria-hidden", "true");
+      const titleEl = document.createElement("h2");
+      titleEl.className = "lt-title";
+      titleEl.textContent = "LED Torrent";
+      titleGroup.appendChild(statusDot);
+      titleGroup.appendChild(titleEl);
+      const headerActions = document.createElement("div");
+      headerActions.className = "lt-header-actions";
+      const clearButton = document.createElement("button");
+      clearButton.type = "button";
+      clearButton.className = "lt-icon-btn";
+      clearButton.setAttribute("aria-label", "清空日志");
+      clearButton.title = "清空日志";
+      clearButton.textContent = "清";
+      const collapseButton = document.createElement("button");
+      collapseButton.type = "button";
+      collapseButton.className = "lt-icon-btn";
+      collapseButton.setAttribute("aria-label", "折叠面板");
+      collapseButton.setAttribute("aria-expanded", "true");
+      collapseButton.title = "折叠面板";
+      collapseButton.textContent = "−";
+      headerActions.appendChild(clearButton);
+      headerActions.appendChild(collapseButton);
+      header.appendChild(titleGroup);
+      header.appendChild(headerActions);
+      const body = document.createElement("div");
+      body.className = "lt-body";
+      const actions = document.createElement("div");
+      actions.className = "lt-actions";
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = "lt-btn";
+      button.setAttribute("aria-busy", "false");
+      const cancelButton = document.createElement("button");
+      cancelButton.type = "button";
+      cancelButton.className = "lt-btn lt-btn--cancel";
+      cancelButton.textContent = "停止";
+      cancelButton.hidden = true;
+      actions.appendChild(button);
+      actions.appendChild(cancelButton);
+      const progressContainer = document.createElement("div");
+      progressContainer.className = "lt-progress";
+      progressContainer.hidden = true;
+      const progressHeader = document.createElement("div");
+      progressHeader.className = "lt-progress-header";
+      const progressLabel = document.createElement("span");
+      progressLabel.className = "lt-progress-label";
+      progressLabel.textContent = "处理进度";
+      const progressText = document.createElement("span");
+      progressText.className = "lt-progress-text";
+      progressText.textContent = "0 / 0 (0%)";
+      progressHeader.appendChild(progressLabel);
+      progressHeader.appendChild(progressText);
+      const progressBar = document.createElement("div");
+      progressBar.className = "lt-progress-track";
+      progressBar.setAttribute("role", "progressbar");
+      progressBar.setAttribute("aria-label", "任务进度");
+      progressBar.setAttribute("aria-valuemin", "0");
+      progressBar.setAttribute("aria-valuemax", "0");
+      progressBar.setAttribute("aria-valuenow", "0");
+      const progressFill = document.createElement("div");
+      progressFill.className = "lt-progress-fill";
+      progressBar.appendChild(progressFill);
+      progressContainer.appendChild(progressHeader);
+      progressContainer.appendChild(progressBar);
+      const confirmContainer = document.createElement("div");
+      confirmContainer.className = "lt-confirm";
+      confirmContainer.hidden = true;
+      confirmContainer.setAttribute("role", "alertdialog");
+      confirmContainer.setAttribute("aria-modal", "false");
+      confirmContainer.setAttribute("aria-labelledby", "lt-confirm-title");
+      confirmContainer.setAttribute("aria-describedby", "lt-confirm-message");
+      const confirmTitle = document.createElement("p");
+      confirmTitle.id = "lt-confirm-title";
+      confirmTitle.className = "lt-confirm-title";
+      const confirmMessage = document.createElement("p");
+      confirmMessage.id = "lt-confirm-message";
+      confirmMessage.className = "lt-confirm-message";
+      const confirmActions = document.createElement("div");
+      confirmActions.className = "lt-confirm-actions";
+      const confirmCancelButton = document.createElement("button");
+      confirmCancelButton.type = "button";
+      confirmCancelButton.className = "lt-btn lt-btn--secondary lt-btn--sm";
+      confirmCancelButton.textContent = "取消";
+      const confirmOkButton = document.createElement("button");
+      confirmOkButton.type = "button";
+      confirmOkButton.className = "lt-btn lt-btn--sm";
+      confirmOkButton.textContent = "确认";
+      confirmActions.appendChild(confirmCancelButton);
+      confirmActions.appendChild(confirmOkButton);
+      confirmContainer.appendChild(confirmTitle);
+      confirmContainer.appendChild(confirmMessage);
+      confirmContainer.appendChild(confirmActions);
+      const statsList = document.createElement("ul");
+      statsList.className = "lt-stats";
+      statsList.setAttribute("role", "status");
+      statsList.setAttribute("aria-live", "polite");
+      statsList.setAttribute("aria-label", "统计摘要");
+      const logSection = document.createElement("div");
+      logSection.className = "lt-log-section";
+      const logNotice = document.createElement("p");
+      logNotice.className = "lt-log-notice";
+      logNotice.hidden = true;
+      const messageList = document.createElement("ul");
+      messageList.className = "lt-log-list";
+      messageList.tabIndex = 0;
+      messageList.setAttribute("role", "log");
+      messageList.setAttribute("aria-live", "polite");
+      messageList.setAttribute("aria-atomic", "false");
+      messageList.setAttribute("aria-label", "操作日志");
+      logSection.appendChild(logNotice);
+      logSection.appendChild(messageList);
+      body.appendChild(actions);
+      body.appendChild(progressContainer);
+      body.appendChild(confirmContainer);
+      body.appendChild(statsList);
+      body.appendChild(logSection);
+      panel.appendChild(header);
+      panel.appendChild(body);
+      shadowRoot.appendChild(styleEl);
+      shadowRoot.appendChild(panel);
+      return {
+        host,
+        shadowRoot,
+        container: panel,
+        panel,
+        titleEl,
+        collapseButton,
+        clearButton,
+        button,
+        cancelButton,
+        progressContainer,
+        progressBar,
+        progressFill,
+        progressLabel,
+        progressText,
+        confirmContainer,
+        confirmTitle,
+        confirmMessage,
+        confirmOkButton,
+        confirmCancelButton,
+        statsList,
+        logNotice,
+        messageList
+      };
+    }
+static createMessageItem(text, level = "info", animated = false) {
+      const li = document.createElement("li");
+      li.className = animated ? `lt-log-item lt-log-item--${level} lt-log-item--animated` : `lt-log-item lt-log-item--${level}`;
+      li.textContent = text;
+      return li;
+    }
+  }
+  class ButtonAnimator {
+    static timers = new WeakMap();
+static animate(event) {
+      const target = event.currentTarget instanceof HTMLElement ? event.currentTarget : event.target instanceof HTMLElement ? event.target : null;
+      if (!target)
+        return;
+      ButtonAnimator.cancel(target);
+      void target.offsetWidth;
+      target.classList.add(ANIMATE_CLASS);
+      const timer = window.setTimeout(() => {
+        target.classList.remove(ANIMATE_CLASS);
+        ButtonAnimator.timers.delete(target);
+      }, ANIMATION_DURATION_MS);
+      ButtonAnimator.timers.set(target, timer);
+    }
+static cancel(element) {
+      const existingTimer = ButtonAnimator.timers.get(element);
+      if (existingTimer !== void 0) {
+        clearTimeout(existingTimer);
+        ButtonAnimator.timers.delete(element);
+      }
+      element.classList.remove(ANIMATE_CLASS);
+    }
+  }
+  const ROUTES = [
+    {
+      name: "猫站领种",
+      hostnames: SITE_DOMAINS.PTER,
+      pathnames: ["/getusertorrentlist.php", "/userdetails.php"],
+      buttonText: "一键认领",
+      action: "claimPter",
+      userIdParams: ["userid", "id"]
+    },
+    {
+      name: "春天站领种",
+      hostnames: [SITE_DOMAINS.SPRING_SUNDAY],
+      pathnames: ["/userdetails.php"],
+      buttonText: "一键认领",
+      action: "claimSpring",
+      userIdParams: ["id"]
+    },
+    {
+      name: "通用站点领种",
+      pathnames: ["/userdetails.php"],
+      buttonText: "一键认领",
+      action: "claim",
+      userIdParams: ["id"]
+    },
+    {
+      name: "通用站点弃种",
+      pathnames: ["/claim.php"],
+      buttonText: "一键弃种",
+      initMessage: "放弃本人没在做种的种子",
+      action: "abandon",
+      userIdParams: ["uid", "id"],
+      danger: true
+    }
+  ];
+  function parseHttpUrl(href) {
+    if (!href) {
+      return null;
+    }
+    try {
+      const parsed = new URL(href);
+      if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+        return null;
+      }
+      return parsed;
+    } catch {
+      return null;
+    }
+  }
+  function normalizePathname(pathname) {
+    const lower = pathname.toLowerCase();
+    return lower.length > 1 ? lower.replace(/\/+$/, "") : lower;
+  }
+  function matchesHostname(hostname, allowedHosts) {
+    const normalizedHost = hostname.toLowerCase();
+    return allowedHosts.some((domain) => {
+      const normalizedDomain = domain.toLowerCase();
+      return normalizedHost === normalizedDomain || normalizedHost.endsWith(`.${normalizedDomain}`);
     });
   }
-  async function handleTorrentsActions(button, ulbox, userId, action) {
-    const msglist = {};
-    const ledlist = [];
-    const allData = [];
-    if (action === "claim" || action === "abandon") {
-      await loadUserTorrents(userId, allData, ledlist);
-    } else if (action === "claimPter") {
-      await loadPterUserTorrents(userId, allData, ledlist);
-    } else if (action === "claimSpring") {
-      await loadSpringsundayUserTorrents(userId, allData, ledlist);
+  function matchRoute(href) {
+    const url = parseHttpUrl(href);
+    if (!url) {
+      return null;
     }
-    if (!allData.length) {
-      button.textContent = `该站点可能不支持领种子。`;
-    }
-    if (ledlist.length > 0) {
-      msglist["已经认领过"] = ledlist.length;
-    }
-    ulbox.innerHTML = getLedMsg(msglist);
-    if (action === "claim") {
-      await handleLedTorrent(allData, button, msglist, "addClaim");
-    } else if (action === "abandon") {
-      if (confirm("真的要弃种吗?")) {
-        button.textContent = "获取所有数据，请稍等。";
-        allData.length = 0;
-        await loadUserTorrentsHistory(userId, allData, ledlist);
-        ulbox.innerHTML += `<li>获取所有没在做种且领取状态的数据一共${allData.length}个</li>`;
-        if (allData.length) {
-          if (confirm(`目前有${allData.length}个可能不在做种状态，真的要放弃领种吗?`)) {
-            await handleLedTorrent(allData, button, msglist, "removeClaim");
-          } else {
-            loading = false;
-          }
-        }
-      } else {
-        loading = false;
-      }
-    } else if (action === "claimPter") {
-      await handleLedPterTorrent(allData, button, msglist);
-    } else if (action === "claimSpring") {
-      await handleLedSpringsundayTorrent(allData, button, msglist);
-    }
-    button.textContent = `一键操作完毕，刷新查看。`;
-    ulbox.innerHTML = getLedMsg(msglist);
-  }
-  function matchRoute() {
-    const currentUrl = location.href;
+    const pathname = normalizePathname(url.pathname);
     for (const route of ROUTES) {
-      const patterns = Array.isArray(route.pattern) ? route.pattern : [route.pattern];
-      for (const pattern of patterns) {
-        if (currentUrl.includes(pattern)) {
-          return route;
-        }
+      if (route.hostnames && !matchesHostname(url.hostname, route.hostnames)) {
+        continue;
+      }
+      const pathMatched = route.pathnames.some(
+        (candidate) => normalizePathname(candidate) === pathname
+      );
+      if (pathMatched) {
+        return route;
       }
     }
     return null;
   }
-  function initApp() {
-    const { container: div, button, messageList: ulbox } = UICreator.createPanel();
-    const route = matchRoute();
-    if (route) {
-      button.textContent = route.buttonText;
-      if (route.initMessage) {
-        ulbox.innerHTML = route.initMessage;
-      }
-      setupButtonListener(button, () => handleTorrentsActions(button, ulbox, getvl(route.userIdParam), route.action));
-    } else {
-      div.style.display = "none";
+  function extractUserId(href, route) {
+    const url = parseHttpUrl(href);
+    if (!url) {
+      return "";
     }
-    document.body.appendChild(div);
+    for (const param of route.userIdParams) {
+      const value = getvl(param, url.search).trim();
+      if (value) {
+        return value;
+      }
+    }
+    return "";
   }
-  const ledTorrentScss = '@charset "UTF-8";.led-box{position:fixed;top:80px;left:20px;z-index:9999;display:flex;flex-direction:column;align-items:flex-start;justify-content:center;width:auto;padding:16px;background:#000000d9;border-radius:12px;-webkit-backdrop-filter:blur(10px);backdrop-filter:blur(10px);box-shadow:0 8px 32px #0000004d,0 2px 8px #ff008133;border:1px solid rgba(255,0,129,.15)}.led-box ul{margin:12px 0 0;padding:0;max-height:450px;overflow-y:auto;overflow-x:hidden;width:100%}.led-box ul:empty{display:none}.led-box ul::-webkit-scrollbar{width:6px}.led-box ul::-webkit-scrollbar-track{background:#ff00811a;border-radius:3px}.led-box ul::-webkit-scrollbar-thumb{background:#ff008166;border-radius:3px}.led-box ul::-webkit-scrollbar-thumb:hover{background:#ff008199}.led-box li{color:#fff;background:linear-gradient(135deg,#ff0081,#ff5ebc);padding:12px 16px;list-style:none;line-height:1.6;font-size:14px;font-weight:500;margin:0 0 10px;border-radius:8px;box-shadow:0 4px 12px #ff00814d,0 2px 5px #0003;animation:slideIn .3s ease-out;word-wrap:break-word;word-break:break-all;position:relative;overflow:hidden}.led-box li:before{content:"";position:absolute;top:0;left:-100%;width:100%;height:100%;background:linear-gradient(90deg,transparent,rgba(255,255,255,.2),transparent);transition:left .5s}.led-box li:hover:before{left:100%}.led-box li:last-child{margin-bottom:0}@keyframes slideIn{0%{opacity:0;transform:translate(-20px)}to{opacity:1;transform:translate(0)}}@keyframes topBubbles{0%{background-position:5% 90%,10% 90%,10% 90%,15% 90%,25% 90%,25% 90%,40% 90%,55% 90%,70% 90%}50%{background-position:0% 80%,0% 20%,10% 40%,20% 0%,30% 30%,22% 50%,50% 50%,65% 20%,90% 30%}to{background-position:0% 70%,0% 10%,10% 30%,20% -10%,30% 20%,22% 40%,50% 40%,65% 10%,90% 20%;background-size:0% 0%,0% 0%,0% 0%,0% 0%,0% 0%,0% 0%}}@keyframes bottomBubbles{0%{background-position:10% -10%,30% 10%,55% -10%,70% -10%,85% -10%,70% -10%,70% 0%}50%{background-position:0% 80%,20% 80%,45% 60%,60% 100%,75% 70%,95% 60%,105% 0%}to{background-position:0% 90%,20% 90%,45% 70%,60% 110%,75% 80%,95% 70%,110% 10%;background-size:0% 0%,0% 0%,0% 0%,0% 0%,0% 0%,0% 0%}}.led-box .bubbly-button{font-family:Helvetica,Arial,sans-serif;display:inline-block;width:100%;font-size:18px;font-weight:600;padding:12px 24px;appearance:none;background:linear-gradient(135deg,#ff0081,#ff5ebc);color:#fff;border-radius:8px;border:none;cursor:pointer;position:relative;transition:transform ease-in .1s,box-shadow ease-in .25s,background .3s;box-shadow:0 4px 15px #ff008266,0 2px 5px #0003;text-align:center;-webkit-user-select:none;user-select:none}.led-box .bubbly-button:hover{background:linear-gradient(135deg,#e60074,#ff73c8);box-shadow:0 8px 30px #ff008280,0 3px 8px #0000004d;transform:translateY(-1px)}.led-box .bubbly-button:active{transform:translateY(1px)}.led-box .bubbly-button:disabled{opacity:.6;cursor:not-allowed;transform:none}.led-box .bubbly-button:focus{outline:0}.led-box .bubbly-button:before,.led-box .bubbly-button:after{position:absolute;content:"";display:block;width:140%;height:100%;left:-20%;z-index:-1000;transition:all ease-in-out .5s;background-repeat:no-repeat}.led-box .bubbly-button:before{display:none;top:-75%;background-image:radial-gradient(circle,#ff0081 20%,transparent 20%),radial-gradient(circle,transparent 20%,#ff0081 20%,transparent 30%),radial-gradient(circle,#ff0081 20%,transparent 20%),radial-gradient(circle,#ff0081 20%,transparent 20%),radial-gradient(circle,transparent 10%,#ff0081 15%,transparent 20%),radial-gradient(circle,#ff0081 20%,transparent 20%),radial-gradient(circle,#ff0081 20%,transparent 20%),radial-gradient(circle,#ff0081 20%,transparent 20%),radial-gradient(circle,#ff0081 20%,transparent 20%);background-size:10% 10%,20% 20%,15% 15%,20% 20%,18% 18%,10% 10%,15% 15%,10% 10%,18% 18%}.led-box .bubbly-button:after{display:none;bottom:-75%;background-image:radial-gradient(circle,#ff0081 20%,transparent 20%),radial-gradient(circle,#ff0081 20%,transparent 20%),radial-gradient(circle,transparent 10%,#ff0081 15%,transparent 20%),radial-gradient(circle,#ff0081 20%,transparent 20%),radial-gradient(circle,#ff0081 20%,transparent 20%),radial-gradient(circle,#ff0081 20%,transparent 20%),radial-gradient(circle,#ff0081 20%,transparent 20%);background-size:15% 15%,20% 20%,18% 18%,20% 20%,15% 15%,10% 10%,20% 20%}.led-box .bubbly-button:active{transform:scale(.98) translateY(0);background:linear-gradient(135deg,#cc006a,#e650ad);box-shadow:0 2px 10px #ff00824d,0 2px 5px #0003}.led-box .bubbly-button.animate:before{display:block;animation:topBubbles ease-in-out .75s forwards}.led-box .bubbly-button.animate:after{display:block;animation:bottomBubbles ease-in-out .75s forwards}';
-  importCSS(ledTorrentScss);
-  initApp();
+  const ROOT_SELECTOR = '[data-led-torrent-root="true"]';
+  function getClaimAdapter(action) {
+    switch (action) {
+      case "claimPter":
+        return pterAdapter;
+      case "claimSpring":
+        return springAdapter;
+      case "claim":
+        return commonAdapter;
+    }
+  }
+  function attachCancelHandler(ui, controller) {
+    ui.setOnCancel(() => {
+      ui.setStatus("cancelling", "正在停止...");
+      controller.abort();
+    });
+  }
+  async function runAbandonFlow(userId, route, ui, controller) {
+    const { signal } = controller;
+    const startConfirmed = await ui.requestConfirm({
+      title: "确认执行一键弃种？",
+      message: "将先扫描当前做种列表，再对比认领记录筛选未在做种的种子（不会立即弃种）。",
+      confirmText: "开始扫描",
+      cancelText: "取消",
+      danger: true
+    });
+    if (!startConfirmed) {
+      ui.addMessage("已取消弃种", "info");
+      ui.flush();
+      ui.setStatus("idle", route.buttonText);
+      return;
+    }
+    attachCancelHandler(ui, controller);
+    ui.setStatus("loading", "正在扫描做种列表...");
+    const seedingResult = await commonAdapter.loadUserTorrents(userId, {
+      signal,
+      onPageProgress: (page) => {
+        ui.updateButton(`正在扫描做种第 ${page} 页...`);
+      }
+    });
+    const seedingClaimedSet = new Set(seedingResult.claimedIds);
+    ui.addMessage(
+      `做种列表扫描完成：已认领 ${seedingClaimedSet.size} 个（共 ${seedingResult.pagesLoaded} 页）`,
+      "info"
+    );
+    ui.flush();
+    ui.setStatus("loading", "正在扫描认领记录...");
+    const abandonClaimIds = await commonAdapter.loadAbandonCandidates(userId, seedingClaimedSet, {
+      signal,
+      onPageProgress: (page) => {
+        ui.updateButton(`正在扫描认领记录第 ${page} 页...`);
+      }
+    });
+    if (abandonClaimIds.length === 0) {
+      ui.addMessage("没有检测到未在做种的认领记录", "success");
+      ui.flush();
+      ui.setStatus("success", "无待弃种子");
+      return;
+    }
+    ui.addMessage(`检测到 ${abandonClaimIds.length} 个未在做种的认领记录`, "warning");
+    ui.flush();
+    ui.setOnCancel(null);
+    const abandonConfirmed = await ui.requestConfirm({
+      title: "二次确认放弃领种",
+      message: `检测到 ${abandonClaimIds.length} 个未在做种状态的认领记录，确认全部放弃吗？此操作不可撤销。`,
+      confirmText: `确认放弃 (${abandonClaimIds.length})`,
+      cancelText: "取消",
+      danger: true
+    });
+    if (!abandonConfirmed) {
+      ui.addMessage("已取消弃种", "info");
+      ui.flush();
+      ui.setStatus("idle", route.buttonText);
+      return;
+    }
+    attachCancelHandler(ui, controller);
+    ui.setStatus("running", "正在批量弃种...");
+    const summary = await commonAdapter.abandonTorrents(abandonClaimIds, ui, { signal });
+    if (summary.aborted) {
+      ui.addMessage(`已取消弃种（已完成 ${summary.completed} / ${summary.total}）`, "warning");
+      ui.flush();
+      ui.setStatus("cancelled", "已取消，点击重试");
+    } else {
+      ui.addMessage(`一键弃种完成（共 ${summary.total} 个）`, "success");
+      ui.flush();
+      ui.setStatus("success", "操作完成，刷新查看");
+    }
+  }
+  async function runClaimFlow(userId, action, ui, controller) {
+    const { signal } = controller;
+    const adapter = getClaimAdapter(action);
+    attachCancelHandler(ui, controller);
+    ui.setStatus("loading", "正在扫描做种列表...");
+    const loadResult = await adapter.loadUserTorrents(userId, {
+      signal,
+      onPageProgress: (page) => {
+        ui.updateButton(`正在扫描第 ${page} 页...`);
+      }
+    });
+    ui.addMessage(
+      `扫描完成：可认领 ${loadResult.claimableIds.length} 个，已认领 ${loadResult.claimedIds.length} 个（共 ${loadResult.pagesLoaded} 页）`,
+      "info"
+    );
+    ui.flush();
+    if (loadResult.claimableIds.length === 0) {
+      ui.addMessage("没有可认领的种子（或当前站点暂不支持）", "info");
+      ui.flush();
+      ui.setStatus("success", "无待认领种子");
+      return;
+    }
+    ui.setStatus("running", "正在批量认领...");
+    const summary = await adapter.handleLedTorrent(loadResult.claimableIds, ui, { signal });
+    if (summary.aborted) {
+      ui.addMessage(`已取消认领（已完成 ${summary.completed} / ${summary.total}）`, "warning");
+      ui.flush();
+      ui.setStatus("cancelled", "已取消，点击重试");
+    } else {
+      ui.addMessage(`一键认领完成（共 ${summary.total} 个）`, "success");
+      ui.flush();
+      ui.setStatus("success", "操作完成，刷新查看");
+    }
+  }
+  function initApp(href = globalThis.location?.href ?? "") {
+    const route = matchRoute(href);
+    if (!route) {
+      return null;
+    }
+    if (!document.body || document.querySelector(ROOT_SELECTOR)) {
+      return null;
+    }
+    const elements = UICreator.createPanel();
+    const ui = new UIManager(elements);
+    const button = ui.getButton();
+    ui.setTitle(route.name);
+    ui.setStatus("idle", route.buttonText);
+    if (route.danger) {
+      button.classList.add("lt-btn--danger");
+    }
+    if (route.initMessage) {
+      ui.addMessage(route.initMessage, "info");
+      ui.flush();
+    }
+    let running = false;
+    button.addEventListener("click", async (event) => {
+      if (running) {
+        event.preventDefault();
+        return;
+      }
+      ButtonAnimator.animate(event);
+      const userId = extractUserId(href, route);
+      if (!isValidNumericId(userId)) {
+        ui.addMessage("未检测到有效的数字用户 ID，无法执行操作", "error");
+        ui.flush();
+        ui.setStatus("error", "参数无效");
+        return;
+      }
+      running = true;
+      const controller = new AbortController();
+      try {
+        if (route.action === "abandon") {
+          await runAbandonFlow(userId, route, ui, controller);
+        } else {
+          await runClaimFlow(userId, route.action, ui, controller);
+        }
+      } catch (error) {
+        if (isAbortError(error)) {
+          ui.addMessage("操作已取消", "warning");
+          ui.flush();
+          ui.setStatus("cancelled", "已取消，点击重试");
+        } else {
+          console.error("[LED Torrent] Action failed:", error);
+          ui.addMessage(`执行失败：${getErrorMessage(error)}`, "error");
+          ui.flush();
+          ui.setStatus("error", "执行失败，点击重试");
+        }
+      } finally {
+        running = false;
+        ui.setOnCancel(null);
+      }
+    });
+    document.body.appendChild(ui.getHost());
+    return ui;
+  }
+  function bootstrap() {
+    try {
+      initApp();
+    } catch (error) {
+      console.error("[LED Torrent] Failed to initialize:", error);
+    }
+  }
+  if (document.readyState === "loading") {
+    document.addEventListener("DOMContentLoaded", bootstrap, { once: true });
+  } else {
+    bootstrap();
+  }
 
 })();
