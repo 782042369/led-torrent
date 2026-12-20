@@ -1,88 +1,90 @@
 /*
- * @Author: yanghongxuan
- * @Date: 2026-01-14
- * @LastEditors: yanghongxuan
- * @LastEditTime: 2026-01-14
- * @Description: 按钮组件样式
+ * @Description: 按钮组件样式（WCAG AA 高对比度、独立层叠上下文气泡动画、清晰焦点框）
  */
 
-@import '../variables';
-@import '../animations/index';
+@use '../variables' as *;
 
-.led-box {
-  // 按钮基础样式
-  .bubbly-button {
-    font-family: 'Helvetica', 'Arial', sans-serif;
-    display: inline-block;
-    width: 100%;
-    font-size: 18px;
-    font-weight: 600;
-    padding: 12px 24px;
-    appearance: none;
-    background: linear-gradient(135deg, $primary-color 0%, $primary-light 100%);
-    color: $text-white;
-    border-radius: $radius-lg;
-    border: none;
-    cursor: pointer;
-    position: relative;
-    transition:
-      transform ease-in 0.1s,
-      box-shadow ease-in 0.25s,
-      background 0.3s;
-    box-shadow: $shadow-md, $shadow-sm;
-    text-align: center;
-    user-select: none;
+.lt-btn {
+  position: relative;
+  isolation: isolate;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 1;
+  min-width: 0;
+  min-height: 38px;
+  margin: 0;
+  padding: 9px 14px;
+  appearance: none;
+  border: 1px solid transparent;
+  border-radius: $radius-lg;
+  background: linear-gradient(135deg, $primary-start 0%, $primary-end 100%);
+  box-shadow: $shadow-btn;
+  color: $text-primary;
+  font-family: inherit;
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.35;
+  text-align: center;
+  cursor: pointer;
+  user-select: none;
+  overflow-wrap: anywhere;
+  transition:
+    transform $transition-fast ease,
+    box-shadow $transition-normal ease,
+    background $transition-normal ease,
+    border-color $transition-fast ease,
+    opacity $transition-fast ease;
 
-    &:hover {
-      background: linear-gradient(135deg, $primary-dark 0%, #ff73c8 100%);
-      box-shadow:
-        $shadow-lg,
-        0 3px 8px rgba(0, 0, 0, 0.3);
-      transform: translateY(-1px);
-    }
-
-    &:active {
-      transform: translateY(1px);
-    }
-
-    &:disabled {
-      opacity: 0.6;
-      cursor: not-allowed;
-      transform: none;
-    }
+  &:hover:not(:disabled) {
+    background: linear-gradient(135deg, $primary-hover-start 0%, $primary-hover-end 100%);
+    box-shadow: $shadow-btn-hover;
+    transform: translateY(-1px);
   }
 
-  .bubbly-button:focus {
-    outline: 0;
+  &:active:not(:disabled) {
+    background: linear-gradient(135deg, $primary-active-start 0%, $primary-active-end 100%);
+    transform: scale(0.98) translateY(0);
+    box-shadow: 0 2px 8px rgba(117, 0, 58, 0.4);
   }
 
-  // 气泡伪元素
-  .bubbly-button:before,
-  .bubbly-button:after {
+  &:disabled {
+    opacity: 0.65;
+    cursor: not-allowed;
+    transform: none;
+  }
+
+  &:focus-visible {
+    outline: 2px solid $text-primary;
+    outline-offset: 2px;
+  }
+
+  // 气泡伪元素（父元素已设置 isolation: isolate，z-index: -1 安全置于背景层之上）
+  &::before,
+  &::after {
     position: absolute;
-    content: '';
-    display: block;
+    left: -20%;
+    z-index: -1;
+    display: none;
     width: 140%;
     height: 100%;
-    left: -20%;
-    z-index: -1000;
-    transition: all ease-in-out 0.5s;
+    content: '';
     background-repeat: no-repeat;
+    pointer-events: none;
   }
 
-  .bubbly-button:before {
-    display: none;
+  &::before {
     top: -75%;
     background-image:
-      radial-gradient(circle, $primary-color 20%, transparent 20%),
-      radial-gradient(circle, transparent 20%, $primary-color 20%, transparent 30%),
-      radial-gradient(circle, $primary-color 20%, transparent 20%),
-      radial-gradient(circle, $primary-color 20%, transparent 20%),
-      radial-gradient(circle, transparent 10%, $primary-color 15%, transparent 20%),
-      radial-gradient(circle, $primary-color 20%, transparent 20%),
-      radial-gradient(circle, $primary-color 20%, transparent 20%),
-      radial-gradient(circle, $primary-color 20%, transparent 20%),
-      radial-gradient(circle, $primary-color 20%, transparent 20%);
+      radial-gradient(circle, $primary-bubble 20%, transparent 20%),
+      radial-gradient(circle, transparent 20%, $primary-bubble 20%, transparent 30%),
+      radial-gradient(circle, $primary-bubble 20%, transparent 20%),
+      radial-gradient(circle, $primary-bubble 20%, transparent 20%),
+      radial-gradient(circle, transparent 10%, $primary-bubble 15%, transparent 20%),
+      radial-gradient(circle, $primary-bubble 20%, transparent 20%),
+      radial-gradient(circle, $primary-bubble 20%, transparent 20%),
+      radial-gradient(circle, $primary-bubble 20%, transparent 20%),
+      radial-gradient(circle, $primary-bubble 20%, transparent 20%);
     background-size:
       10% 10%,
       20% 20%,
@@ -95,17 +97,16 @@
       18% 18%;
   }
 
-  .bubbly-button:after {
-    display: none;
+  &::after {
     bottom: -75%;
     background-image:
-      radial-gradient(circle, $primary-color 20%, transparent 20%),
-      radial-gradient(circle, $primary-color 20%, transparent 20%),
-      radial-gradient(circle, transparent 10%, $primary-color 15%, transparent 20%),
-      radial-gradient(circle, $primary-color 20%, transparent 20%),
-      radial-gradient(circle, $primary-color 20%, transparent 20%),
-      radial-gradient(circle, $primary-color 20%, transparent 20%),
-      radial-gradient(circle, $primary-color 20%, transparent 20%);
+      radial-gradient(circle, $primary-bubble 20%, transparent 20%),
+      radial-gradient(circle, $primary-bubble 20%, transparent 20%),
+      radial-gradient(circle, transparent 10%, $primary-bubble 15%, transparent 20%),
+      radial-gradient(circle, $primary-bubble 20%, transparent 20%),
+      radial-gradient(circle, $primary-bubble 20%, transparent 20%),
+      radial-gradient(circle, $primary-bubble 20%, transparent 20%),
+      radial-gradient(circle, $primary-bubble 20%, transparent 20%);
     background-size:
       15% 15%,
       20% 20%,
@@ -116,23 +117,112 @@
       20% 20%;
   }
 
-  // 点击状态
-  .bubbly-button:active {
-    transform: scale(0.98) translateY(0);
-    background: linear-gradient(135deg, #cc006a 0%, #e650ad 100%);
-    box-shadow:
-      0 2px 10px rgba(255, 0, 130, 0.3),
-      $shadow-sm;
+  &--animate::before {
+    display: block;
+    animation: lt-top-bubbles ease-in-out $transition-bubble forwards;
   }
 
-  // 气泡动画触发
-  .bubbly-button.animate:before {
+  &--animate::after {
     display: block;
-    animation: topBubbles ease-in-out 0.75s forwards;
+    animation: lt-bottom-bubbles ease-in-out $transition-bubble forwards;
   }
 
-  .bubbly-button.animate:after {
-    display: block;
-    animation: bottomBubbles ease-in-out 0.75s forwards;
+  &--danger {
+    background: linear-gradient(135deg, $danger-start 0%, $danger-end 100%);
+    box-shadow: $shadow-danger;
+
+    &:hover:not(:disabled) {
+      background: linear-gradient(135deg, $danger-hover-start 0%, $danger-hover-end 100%);
+      box-shadow: $shadow-danger-hover;
+    }
+
+    &:active:not(:disabled) {
+      background: linear-gradient(135deg, $danger-hover-end 0%, $danger-hover-end 100%);
+    }
+  }
+
+  &--success {
+    background: linear-gradient(135deg, $success-btn-start 0%, $success-btn-end 100%);
+    box-shadow: 0 4px 12px rgba(21, 128, 61, 0.35);
+
+    &:hover:not(:disabled) {
+      background: linear-gradient(135deg, #166534 0%, #14532d 100%);
+      box-shadow: 0 6px 16px rgba(21, 128, 61, 0.45);
+    }
+  }
+
+  &--error {
+    background: linear-gradient(135deg, $error-btn-start 0%, $error-btn-end 100%);
+    border-color: $border-danger;
+    box-shadow: $shadow-danger;
+  }
+
+  &--cancel,
+  &--secondary {
+    flex: 0 0 auto;
+    background: $surface-elevated;
+    border-color: $border-strong;
+    box-shadow: none;
+    color: $text-primary;
+    white-space: nowrap;
+
+    &:hover:not(:disabled) {
+      background: $surface-elevated-hover;
+      box-shadow: none;
+    }
+
+    &:active:not(:disabled) {
+      background: rgba(51, 65, 85, 0.95);
+      box-shadow: none;
+    }
+  }
+
+  &--sm {
+    flex: 0 0 auto;
+    min-height: 30px;
+    padding: 5px 12px;
+    font-size: 12px;
+    border-radius: $radius-sm;
+  }
+}
+
+.lt-icon-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 24px;
+  height: 24px;
+  margin: 0;
+  padding: 0 6px;
+  appearance: none;
+  border: 1px solid $border-subtle;
+  border-radius: $radius-sm;
+  background: $surface-item;
+  color: $text-secondary;
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1;
+  cursor: pointer;
+  user-select: none;
+  transition:
+    background-color $transition-fast ease,
+    border-color $transition-fast ease,
+    color $transition-fast ease;
+
+  &:hover:not(:disabled) {
+    background: $surface-elevated-hover;
+    border-color: $border-strong;
+    color: $text-primary;
+  }
+
+  &:disabled {
+    opacity: 0.45;
+    cursor: not-allowed;
+  }
+
+  &:focus-visible {
+    outline: 2px solid $text-primary;
+    outline-offset: 2px;
   }
 }

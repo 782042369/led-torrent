@@ -1,10 +1,6 @@
 /*
- * @Author: yanghongxuan
- * @Date: 2026-01-14 23:05:00
- * @LastEditors: yanghongxuan
- * @LastEditTime: 2026-01-14 23:45:00
- * @Description: UI 组件和工具 - 统一导出所有 UI 相关功能
+ * @Description: UI 组件和类型契约统一导出入口
  */
 
-export { ButtonAnimator, UICreator, UIManager } from './components'
-export type { UIManager as UIManagerType } from './components'
+export { ButtonAnimator, DEFAULT_MAX_LOG_ITEMS, UICreator, UIManager } from './components'
+export type { ConfirmOptions, IUIManager, LogLevel, UIPanelElements, UIStatus } from './types'

@@ -1,18 +1,8 @@
 /*
- * @Author: yanghongxuan
- * @Date: 2026-01-14
- * @LastEditors: yanghongxuan
- * @LastEditTime: 2026-01-14
- * @Description: LED Torrent 主样式文件 - 模块化导入
+ * @Description: LED Torrent 主样式入口（Dart Sass 模块语法，单次输出去重）
  */
 
-// 导入全局变量
-@import 'variables';
-
-// 导入动画
-@import 'animations/index';
-
-// 导入组件样式
-@import 'components/container';
-@import 'components/message-list';
-@import 'components/button';
+@use 'animations';
+@use 'components/container';
+@use 'components/message-list';
+@use 'components/button';

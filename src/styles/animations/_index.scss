@@ -1,15 +1,11 @@
 /*
- * @Author: yanghongxuan
- * @Date: 2026-01-14
- * @LastEditors: yanghongxuan
- * @LastEditTime: 2026-01-14
- * @Description: 全局动画定义
+ * @Description: LED Torrent 动画定义（全部添加 lt- 前缀避免命名碰撞）
  */
 
-@keyframes slideIn {
+@keyframes lt-slide-in {
   from {
     opacity: 0;
-    transform: translateX(-20px);
+    transform: translateX(-10px);
   }
   to {
     opacity: 1;
@@ -17,7 +13,20 @@
   }
 }
 
-@keyframes topBubbles {
+@keyframes lt-pulse {
+  0%,
+  100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+  50% {
+    opacity: 0.5;
+    transform: scale(0.85);
+  }
+}
+
+// 9 层 radial-gradient 与 9 组 background-size 严格对齐
+@keyframes lt-top-bubbles {
   0% {
     background-position:
       5% 90%,
@@ -61,11 +70,15 @@
       0% 0%,
       0% 0%,
       0% 0%,
+      0% 0%,
+      0% 0%,
+      0% 0%,
       0% 0%;
   }
 }
 
-@keyframes bottomBubbles {
+// 7 层 radial-gradient 与 7 组 background-size 严格对齐
+@keyframes lt-bottom-bubbles {
   0% {
     background-position:
       10% -10%,
@@ -98,6 +111,7 @@
       95% 70%,
       110% 10%;
     background-size:
+      0% 0%,
       0% 0%,
       0% 0%,
       0% 0%,
