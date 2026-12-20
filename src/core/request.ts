@@ -203,7 +203,9 @@ async function executeRequestAttempt<T>(
     })
 
     if (!response.ok) {
-      onRetryAfter(response.headers.get('retry-after'))
+      const retryAfterHeader = response.headers.get('retry-after')
+      onRetryAfter(retryAfterHeader)
+      const retryAfterMs = parseRetryAfterMs(retryAfterHeader) ?? undefined
       let bodyPreview: string | undefined
       try {
         const raw = await response.text()
@@ -214,7 +216,7 @@ async function executeRequestAttempt<T>(
       catch {
         bodyPreview = undefined
       }
-      throw new HttpError(response.status, response.statusText, requestUrl, bodyPreview)
+      throw new HttpError(response.status, response.statusText, requestUrl, bodyPreview, retryAfterMs)
     }
 
     if (responseType === 'text') {

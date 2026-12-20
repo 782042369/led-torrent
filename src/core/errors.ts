@@ -14,12 +14,14 @@ export class HttpError extends Error {
   readonly statusText: string
   readonly url: string
   readonly bodyPreview?: string
+  readonly retryAfterMs?: number
 
   constructor(
     status: number,
     statusText: string,
     url: string,
     bodyPreview?: string,
+    retryAfterMs?: number,
   ) {
     const statusLabel = statusText ? `${status} ${statusText}` : `${status}`
     super(`HTTP ${statusLabel} (${url})`)
@@ -28,6 +30,7 @@ export class HttpError extends Error {
     this.statusText = statusText
     this.url = url
     this.bodyPreview = bodyPreview
+    this.retryAfterMs = retryAfterMs
   }
 }
 

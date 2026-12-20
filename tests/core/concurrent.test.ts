@@ -5,7 +5,8 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { BatchTaskExecutor, ConcurrentPool, RateLimiter } from '@/core/concurrent'
-import { isAbortError } from '@/core/errors'
+import { SPEED_PROFILES } from '@/core/constants'
+import { HttpError, isAbortError } from '@/core/errors'
 
 describe('concurrency - ConcurrentPool', () => {
   it.each([0, -1, Number.NaN, 1.5, Number.POSITIVE_INFINITY])(
@@ -281,5 +282,109 @@ describe('concurrency - BatchTaskExecutor', () => {
     expect(result.results[1]?.status).toBe('rejected')
     expect(result.results[2]?.status).toBe('rejected')
     await executor.waitAll()
+  })
+})
+
+describe('concurrency - humanized rhythm & AIMD adaptive throttling', () => {
+  afterEach(() => {
+    vi.useRealTimers()
+    vi.restoreAllMocks()
+  })
+
+  it('sPEED_PROFILES 定义 safe / balanced / fast 三档合法预设且并发递增', () => {
+    expect(SPEED_PROFILES.safe.maxConcurrency).toBe(2)
+    expect(SPEED_PROFILES.balanced.maxConcurrency).toBe(3)
+    expect(SPEED_PROFILES.fast.maxConcurrency).toBe(5)
+    expect(SPEED_PROFILES.balanced.delayRangeMs[0]).toBeLessThan(SPEED_PROFILES.safe.delayRangeMs[0])
+    expect(SPEED_PROFILES.fast.delayRangeMs[0]).toBeLessThan(SPEED_PROFILES.balanced.delayRangeMs[0])
+  })
+
+  it('rateLimiter 支持三角分布抖动区间与周期性换气停顿', async () => {
+    vi.useFakeTimers()
+    // 固定 random = 0.5 时：三角分布取区间中值，sampleInt(3, 3) = 3
+    const limiter = new RateLimiter(60, {
+      delayRangeMs: [200, 400],
+      pauseEveryRange: [3, 3],
+      pauseDurationRangeMs: [1000, 1000],
+      random: () => 0.5,
+    })
+
+    const starts: number[] = []
+    const t0 = performance.now()
+    const waiters = Array.from({ length: 4 }, () =>
+      limiter.wait().then(() => {
+        starts.push(Math.round(performance.now() - t0))
+      }))
+
+    await vi.runAllTimersAsync()
+    await Promise.all(waiters)
+
+    // 第 1 次立即；第 2 次 +300；第 3 次 +300；第 4 次叠加换气停顿 +300 +1000
+    expect(starts).toEqual([0, 300, 600, 1900])
+  })
+
+  it('rateLimiter 参数校验拒绝非法区间', () => {
+    expect(() => new RateLimiter(60, { delayRangeMs: [500, 100] })).toThrow(RangeError)
+    expect(() => new RateLimiter(60, { pauseEveryRange: [0, 5] })).toThrow(RangeError)
+    expect(() => new RateLimiter(60, { pauseDurationRangeMs: [-1, 100] })).toThrow(RangeError)
+  })
+
+  it('rateLimiter penalize 降速与冷却、reward 渐进恢复、reset 重置状态', async () => {
+    const limiter = new RateLimiter(60, { delayRangeMs: [200, 400], random: () => 0.5 })
+    expect(limiter.getDelayMultiplier()).toBe(1)
+    expect(limiter.reward()).toBe(false)
+
+    const p1 = limiter.penalize(500)
+    expect(p1.multiplier).toBe(1.8)
+    expect(p1.cooldownMs).toBe(500)
+
+    expect(limiter.reward()).toBe(true)
+    expect(limiter.getDelayMultiplier()).toBeCloseTo(1.53, 2)
+
+    limiter.reset()
+    expect(limiter.getDelayMultiplier()).toBe(1)
+  })
+
+  it('batchTaskExecutor.fromProfile 支持 3 并发、429 Retry-After 降速与连续成功恢复', async () => {
+    vi.useFakeTimers()
+    const throttles: Array<{ reason: string, cooldownMs: number, multiplier: number }> = []
+    const recovers: Array<{ multiplier: number }> = []
+
+    let active = 0
+    let peak = 0
+
+    const executor = BatchTaskExecutor.fromProfile(SPEED_PROFILES.balanced, {
+      random: () => 0.5,
+      adaptive: true,
+    })
+
+    // 18 个任务：第 1 个抛 429(Retry-After: 2s)，后续 17 个均成功（第 17 个触发恢复）
+    const tasks = Array.from({ length: 18 }, (_, index) => async () => {
+      active++
+      peak = Math.max(peak, active)
+      await new Promise(resolve => setTimeout(resolve, 600))
+      active--
+      if (index === 0) {
+        throw new HttpError(429, 'Too Many Requests', '/ajax.php', undefined, 2000)
+      }
+      return 'ok'
+    })
+
+    const promise = executor.executeAll(tasks, {
+      onThrottle: event => throttles.push(event),
+      onRecover: event => recovers.push(event),
+    })
+
+    await vi.runAllTimersAsync()
+    const result = await promise
+
+    expect(result.completed).toBe(18)
+    expect(result.aborted).toBe(false)
+    expect(peak).toBeGreaterThanOrEqual(2)
+    expect(peak).toBeLessThanOrEqual(3)
+    expect(throttles).toHaveLength(1)
+    expect(throttles[0]).toEqual({ reason: 'HTTP 429', cooldownMs: 2000, multiplier: 1.8 })
+    expect(recovers).toHaveLength(1)
+    expect(recovers[0]!.multiplier).toBeCloseTo(1.53, 2)
   })
 })

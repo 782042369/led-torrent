@@ -45,11 +45,59 @@ export interface RequestOptions {
 }
 
 /**
+ * 速度档位标识
+ */
+export type SpeedMode = 'safe' | 'balanced' | 'fast'
+
+/**
+ * 拟人并发速度档位配置
+ */
+export interface SpeedProfile {
+  readonly id: SpeedMode
+  readonly label: string
+  readonly maxConcurrency: number
+  readonly delayRangeMs: readonly [number, number]
+  readonly pauseEveryRange: readonly [number, number]
+  readonly pauseDurationRangeMs: readonly [number, number]
+}
+
+/**
+ * 速率限制器可选配置（三角分布抖动 + 周期性换气停顿）
+ */
+export interface RateLimiterOptions {
+  delayRangeMs?: readonly [number, number]
+  pauseEveryRange?: readonly [number, number]
+  pauseDurationRangeMs?: readonly [number, number]
+  random?: () => number
+}
+
+/**
+ * 自适应降速事件详情
+ */
+export interface ThrottleEvent {
+  reason: string
+  cooldownMs: number
+  multiplier: number
+}
+
+/**
+ * 自适应恢复事件详情
+ */
+export interface RecoverEvent {
+  multiplier: number
+}
+
+/**
  * 批量任务执行选项
  */
 export interface BatchTaskOptions {
   signal?: AbortSignal
   onProgress?: (completed: number, total: number) => void
+  adaptive?: boolean
+  cooldownRangeMs?: readonly [number, number]
+  random?: () => number
+  onThrottle?: (event: ThrottleEvent) => void
+  onRecover?: (event: RecoverEvent) => void
 }
 
 /**

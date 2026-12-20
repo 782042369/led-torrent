@@ -7,10 +7,11 @@
  */
 
 import type { ISiteAdapter } from '@/adapters'
+import type { SpeedMode } from '@/core'
 import type { IUIManager } from '@/ui'
 
 import { commonAdapter, pterAdapter, springAdapter } from '@/adapters'
-import { getErrorMessage, isAbortError } from '@/core'
+import { DEFAULTS, getErrorMessage, isAbortError, SPEED_PROFILES } from '@/core'
 import { ButtonAnimator, UICreator, UIManager } from '@/ui'
 import { isValidNumericId } from '@/utils'
 
@@ -22,6 +23,42 @@ export type { RouteAction, RouteConfig, UserIdParam } from './routes'
 export { extractUserId, matchRoute, ROUTES } from './routes'
 
 const ROOT_SELECTOR = '[data-led-torrent-root="true"]'
+const SPEED_STORAGE_PREFIX = 'led-torrent:speed-mode:'
+
+function isSpeedMode(value: string | null): value is SpeedMode {
+  return value === 'safe' || value === 'balanced' || value === 'fast'
+}
+
+function getSpeedStorageKey(action: RouteAction): string {
+  return `${SPEED_STORAGE_PREFIX}${action === 'abandon' ? 'abandon' : 'claim'}`
+}
+
+function loadSavedSpeedMode(action: RouteAction): SpeedMode {
+  const fallback: SpeedMode = action === 'abandon'
+    ? DEFAULTS.ABANDON_SPEED_MODE
+    : DEFAULTS.DEFAULT_SPEED_MODE
+  try {
+    const saved = globalThis.localStorage?.getItem(getSpeedStorageKey(action)) ?? null
+    return isSpeedMode(saved) ? saved : fallback
+  }
+  catch {
+    return fallback
+  }
+}
+
+function saveSpeedMode(action: RouteAction, mode: SpeedMode): void {
+  try {
+    globalThis.localStorage?.setItem(getSpeedStorageKey(action), mode)
+  }
+  catch {
+    // 忽略无痕模式或存储受限异常
+  }
+}
+
+function formatProfileHint(mode: SpeedMode): string {
+  const profile = SPEED_PROFILES[mode]
+  return `${profile.label}节奏（${profile.maxConcurrency} 并发 · 拟人防风控）`
+}
 
 function getClaimAdapter(action: Exclude<RouteAction, 'abandon'>): ISiteAdapter {
   switch (action) {
@@ -113,9 +150,12 @@ async function runAbandonFlow(
     return
   }
 
+  const speedMode = ui.getSpeedMode()
   attachCancelHandler(ui, controller)
   ui.setStatus('running', '正在批量弃种...')
-  const summary = await commonAdapter.abandonTorrents(abandonClaimIds, ui, { signal })
+  ui.addMessage(`开始批量弃种：${formatProfileHint(speedMode)}`, 'info')
+  ui.flush()
+  const summary = await commonAdapter.abandonTorrents(abandonClaimIds, ui, { signal, speedMode })
 
   if (summary.aborted) {
     ui.addMessage(`已取消弃种（已完成 ${summary.completed} / ${summary.total}）`, 'warning')
@@ -161,8 +201,11 @@ async function runClaimFlow(
     return
   }
 
+  const speedMode = ui.getSpeedMode()
   ui.setStatus('running', '正在批量认领...')
-  const summary = await adapter.handleLedTorrent(loadResult.claimableIds, ui, { signal })
+  ui.addMessage(`开始批量认领：${formatProfileHint(speedMode)}`, 'info')
+  ui.flush()
+  const summary = await adapter.handleLedTorrent(loadResult.claimableIds, ui, { signal, speedMode })
 
   if (summary.aborted) {
     ui.addMessage(`已取消认领（已完成 ${summary.completed} / ${summary.total}）`, 'warning')
@@ -194,6 +237,10 @@ export function initApp(href: string = globalThis.location?.href ?? ''): IUIMana
   const button = ui.getButton()
 
   ui.setTitle(route.name)
+  ui.setSpeedMode(loadSavedSpeedMode(route.action))
+  ui.onSpeedModeChange((mode) => {
+    saveSpeedMode(route.action, mode)
+  })
   ui.setStatus('idle', route.buttonText)
 
   if (route.danger) {

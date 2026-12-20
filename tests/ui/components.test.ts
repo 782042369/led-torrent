@@ -253,6 +253,57 @@ describe('ui - UICreator & UIManager', () => {
     manager.addMessage('after destroy')
     expect(vi.getTimerCount()).toBe(0)
   })
+
+  it('速度档位切换器默认 balanced，支持点击切换、繁忙禁用与 destroy 解绑', () => {
+    const { elements, manager } = createMountedPanel()
+    const onChange = vi.fn()
+    manager.onSpeedModeChange(onChange)
+
+    expect(manager.getSpeedMode()).toBe('balanced')
+    expect(elements.speedButtons.balanced.getAttribute('aria-checked')).toBe('true')
+    expect(elements.speedButtons.safe.getAttribute('aria-checked')).toBe('false')
+
+    elements.speedButtons.fast.click()
+    expect(manager.getSpeedMode()).toBe('fast')
+    expect(elements.speedButtons.fast.getAttribute('aria-checked')).toBe('true')
+    expect(elements.speedButtons.balanced.getAttribute('aria-checked')).toBe('false')
+    expect(onChange).toHaveBeenCalledWith('fast')
+
+    // 繁忙状态下禁用切换
+    manager.setStatus('running', '运行中...')
+    expect(elements.speedButtons.safe.disabled).toBe(true)
+    elements.speedButtons.safe.click()
+    expect(manager.getSpeedMode()).toBe('fast')
+    expect(onChange).toHaveBeenCalledTimes(1)
+
+    // setSpeedMode 不触发回调
+    manager.setStatus('idle', '就绪')
+    manager.setSpeedMode('safe')
+    expect(manager.getSpeedMode()).toBe('safe')
+    expect(onChange).toHaveBeenCalledTimes(1)
+
+    manager.destroy()
+    elements.speedButtons.fast.click()
+    expect(onChange).toHaveBeenCalledTimes(1)
+  })
+
+  it('updateProgress 支持 ETA 格式化，完成后自动隐藏 ETA', () => {
+    const { elements, manager } = createMountedPanel()
+
+    manager.updateProgress(10, 100, undefined, 45)
+    expect(elements.progressText.textContent).toBe('10 / 100 (10%) · 约 45秒')
+
+    manager.updateProgress(20, 100, undefined, 120)
+    expect(elements.progressText.textContent).toBe('20 / 100 (20%) · 约 2分钟')
+
+    manager.updateProgress(30, 100, undefined, 125)
+    expect(elements.progressText.textContent).toBe('30 / 100 (30%) · 约 2分5秒')
+
+    manager.updateProgress(100, 100, undefined, 10)
+    expect(elements.progressText.textContent).toBe('100 / 100 (100%)')
+
+    manager.destroy()
+  })
 })
 
 describe('ui - ButtonAnimator', () => {

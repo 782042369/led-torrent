@@ -194,21 +194,26 @@ params: {
 
 ### `RateLimiter`
 
-基于 `performance.now()` 单调时钟的速率限制器，在 `await` 前同步预留时间槽以消除并发竞态。
+基于 `performance.now()` 单调时钟的速率限制器，在 `await` 前同步预留时间槽以消除并发竞态，可选启用三角分布随机抖动与周期性拟人停顿。
 
-- `constructor(requestsPerMinute: number)` — 校验为 `> 0` 的有限数值，否则抛出 `RangeError`。
+- `constructor(requestsPerMinute: number, options?: RateLimiterOptions)` — 校验为 `> 0` 的有限数值，否则抛出 `RangeError`；可选 `delayRangeMs`、`pauseEveryRange`、`pauseDurationRangeMs`、`random`。
 - `wait(signal?: AbortSignal): Promise<void>` — 等待直到获得发送槽位，支持 `AbortSignal` 立即中断并清理定时器。
-- `reset(): void` — 重置时间槽状态。
+- `penalize(cooldownMs?: number): { multiplier: number, cooldownMs: number }` — AIMD 降速惩罚并插入冷却窗口。
+- `reward(): boolean` — AIMD 渐进恢复间隔倍率。
+- `getDelayMultiplier(): number` — 获取当前间隔倍率。
+- `reset(): void` — 重置时间槽、冷却窗口、倍率与周期计数。
 
 ### `BatchTaskExecutor`
 
-组合 `ConcurrentPool` 与 `RateLimiter` 的批量任务执行器，以 `PromiseSettledResult<T>` 完整收集结果。
+组合 `ConcurrentPool` 与 `RateLimiter` 的批量任务执行器，以 `PromiseSettledResult<T>` 完整收集结果，并支持 AIMD 自适应防风控。
 
-- `constructor(maxConcurrency = DEFAULTS.MAX_CONCURRENCY, requestsPerMinute = DEFAULTS.REQUESTS_PER_MINUTE)`
+- `constructor(maxConcurrency = DEFAULTS.MAX_CONCURRENCY, requestsPerMinute = DEFAULTS.REQUESTS_PER_MINUTE, rateLimiterOptions?: RateLimiterOptions, defaultAdaptive = false)`
+- `static fromProfile(profile: SpeedProfile, options?: { random?: () => number, adaptive?: boolean }): BatchTaskExecutor` — 按 `SPEED_PROFILES`（`safe` / `balanced` / `fast`）构建拟人并发执行器，默认开启 `adaptive: true`。
 - `executeAll<T>(tasks: Array<() => Promise<T>>, options?: BatchTaskOptions): Promise<BatchTaskResult<T>>`
   - 单任务失败不会中断其他任务；
   - 成功与失败均递增 `completed` 并安全触发 `onProgress(completed, total)`（捕获回调异常）；
-  - `signal` 中止时跳过未启动任务并返回 `aborted: true`。
+  - `signal` 中止时跳过未启动任务并返回 `aborted: true`；
+  - `adaptive: true` 时在 HTTP `429`/`403`/`503`、超时或连续失败达阈值时冷却降速（优先遵循 `HttpError.retryAfterMs`）并触发 `onThrottle`，连续成功 `RECOVERY_SUCCESS_STREAK` 次后渐进恢复并触发 `onRecover`。
 - `waitAll(): Promise<void>` — 等待内部池中所有任务完成。
 
 ---

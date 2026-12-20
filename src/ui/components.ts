@@ -4,7 +4,7 @@
 
 import panelStyles from '@/styles/led-torrent.scss?inline'
 
-import type { ConfirmOptions, IUIManager, LogLevel, UIPanelElements, UIStatus } from './types'
+import type { ConfirmOptions, IUIManager, LogLevel, SpeedMode, UIPanelElements, UIStatus } from './types'
 
 export const DEFAULT_MAX_LOG_ITEMS = 200
 
@@ -17,6 +17,28 @@ const ANIMATION_DURATION_MS = 750
 const ANIMATE_CLASS = 'lt-btn--animate'
 
 const BUSY_STATUSES: ReadonlySet<UIStatus> = new Set(['loading', 'running', 'cancelling'])
+
+const SPEED_MODE_OPTIONS: ReadonlyArray<{ mode: SpeedMode, label: string, title: string }> = [
+  { mode: 'safe', label: '稳健', title: '2 并发 · 拟人慢速（约 60 次/分，适合风控较严站点）' },
+  { mode: 'balanced', label: '均衡', title: '3 并发 · 拟人节奏 + 自动降速（约 135 次/分，推荐）' },
+  { mode: 'fast', label: '极速', title: '5 并发 · 快速拟人 + 自动降速（约 240 次/分）' },
+]
+
+/**
+ * 格式化预计剩余时间（ETA）
+ */
+export function formatEta(seconds: number): string {
+  const safeSeconds = Math.max(1, Math.ceil(seconds))
+  if (safeSeconds < 60) {
+    return `约 ${safeSeconds}秒`
+  }
+  const minutes = Math.floor(safeSeconds / 60)
+  const remainder = safeSeconds % 60
+  if (remainder === 0) {
+    return `约 ${minutes}分钟`
+  }
+  return `约 ${minutes}分${remainder}秒`
+}
 
 interface QueuedLogEntry {
   message: string
@@ -37,6 +59,9 @@ export class UIManager implements IUIManager {
   private destroyed = false
   private cancelHandler: (() => void) | null = null
   private pendingConfirmResolve: ((confirmed: boolean) => void) | null = null
+  private speedMode: SpeedMode = 'balanced'
+  private speedModeChangeHandler: ((mode: SpeedMode) => void) | null = null
+  private readonly speedButtonHandlers: Record<SpeedMode, () => void>
 
   private readonly onCollapseClick = (): void => {
     this.setCollapsed(!this.collapsed)
@@ -72,12 +97,23 @@ export class UIManager implements IUIManager {
     this.elements = elements
     this.maxLogItems = Math.max(1, Math.floor(maxLogItems))
 
+    this.speedButtonHandlers = {
+      safe: () => this.selectSpeedMode('safe'),
+      balanced: () => this.selectSpeedMode('balanced'),
+      fast: () => this.selectSpeedMode('fast'),
+    }
+
     this.elements.collapseButton.addEventListener('click', this.onCollapseClick)
     this.elements.clearButton.addEventListener('click', this.onClearClick)
     this.elements.cancelButton.addEventListener('click', this.onCancelClick)
     this.elements.confirmOkButton.addEventListener('click', this.onConfirmOkClick)
     this.elements.confirmCancelButton.addEventListener('click', this.onConfirmCancelClick)
     this.elements.confirmContainer.addEventListener('keydown', this.onConfirmKeyDown)
+
+    for (const option of SPEED_MODE_OPTIONS) {
+      this.elements.speedButtons[option.mode].addEventListener('click', this.speedButtonHandlers[option.mode])
+    }
+    this.applySpeedModeUI()
   }
 
   /**
@@ -101,6 +137,10 @@ export class UIManager implements IUIManager {
     button.classList.toggle('lt-btn--success', status === 'success')
     button.classList.toggle('lt-btn--error', status === 'error')
 
+    for (const option of SPEED_MODE_OPTIONS) {
+      this.elements.speedButtons[option.mode].disabled = isBusy
+    }
+
     if (buttonText !== undefined) {
       this.updateButton(buttonText)
     }
@@ -114,14 +154,16 @@ export class UIManager implements IUIManager {
   }
 
   /**
-   * 更新可视化进度区（分子 / 分母 + 百分比 + 阶段标签）
+   * 更新可视化进度区（分子 / 分母 + 百分比 + 可选 ETA + 阶段标签）
    */
-  updateProgress(current: number, total: number, label?: string): void {
+  updateProgress(current: number, total: number, label?: string, etaSeconds?: number | null): void {
     const safeTotal = Number.isFinite(total) ? Math.max(0, Math.floor(total)) : 0
     const rawCurrent = Number.isFinite(current) ? Math.max(0, Math.floor(current)) : 0
     const safeCurrent = safeTotal > 0 ? Math.min(rawCurrent, safeTotal) : rawCurrent
     const percent = safeTotal > 0 ? Math.round((safeCurrent / safeTotal) * 100) : 0
-    const formatted = `${safeCurrent} / ${safeTotal} (${percent}%)`
+    const baseText = `${safeCurrent} / ${safeTotal} (${percent}%)`
+    const showEta = etaSeconds != null && Number.isFinite(etaSeconds) && etaSeconds > 0 && safeCurrent < safeTotal
+    const formatted = showEta ? `${baseText} · ${formatEta(etaSeconds)}` : baseText
 
     const { progressContainer, progressBar, progressFill, progressLabel, progressText } = this.elements
 
@@ -227,6 +269,28 @@ export class UIManager implements IUIManager {
   }
 
   /**
+   * 获取当前选中的速度档位
+   */
+  getSpeedMode(): SpeedMode {
+    return this.speedMode
+  }
+
+  /**
+   * 设置当前速度档位（不触发 onSpeedModeChange 回调）
+   */
+  setSpeedMode(mode: SpeedMode): void {
+    this.speedMode = mode
+    this.applySpeedModeUI()
+  }
+
+  /**
+   * 监听用户点击切换速度档位
+   */
+  onSpeedModeChange(handler: ((mode: SpeedMode) => void) | null): void {
+    this.speedModeChangeHandler = handler
+  }
+
+  /**
    * 展示面板内二次确认卡片，替代原生 window.confirm()
    */
   requestConfirm(options: ConfirmOptions): Promise<boolean> {
@@ -296,6 +360,7 @@ export class UIManager implements IUIManager {
     this.messageQueue = []
     this.resolvePendingConfirm(false)
     this.cancelHandler = null
+    this.speedModeChangeHandler = null
 
     ButtonAnimator.cancel(this.elements.button)
     ButtonAnimator.cancel(this.elements.cancelButton)
@@ -306,6 +371,10 @@ export class UIManager implements IUIManager {
     this.elements.confirmOkButton.removeEventListener('click', this.onConfirmOkClick)
     this.elements.confirmCancelButton.removeEventListener('click', this.onConfirmCancelClick)
     this.elements.confirmContainer.removeEventListener('keydown', this.onConfirmKeyDown)
+
+    for (const option of SPEED_MODE_OPTIONS) {
+      this.elements.speedButtons[option.mode].removeEventListener('click', this.speedButtonHandlers[option.mode])
+    }
 
     this.elements.host.remove()
   }
@@ -375,6 +444,27 @@ export class UIManager implements IUIManager {
     collapseButton.setAttribute('aria-label', collapsed ? '展开面板' : '折叠面板')
     collapseButton.title = collapsed ? '展开面板' : '折叠面板'
     collapseButton.textContent = collapsed ? '+' : '−'
+  }
+
+  private selectSpeedMode(mode: SpeedMode): void {
+    if (this.destroyed || this.elements.speedButtons[mode].disabled) {
+      return
+    }
+    if (this.speedMode === mode) {
+      return
+    }
+    this.speedMode = mode
+    this.applySpeedModeUI()
+    this.speedModeChangeHandler?.(mode)
+  }
+
+  private applySpeedModeUI(): void {
+    for (const option of SPEED_MODE_OPTIONS) {
+      const btn = this.elements.speedButtons[option.mode]
+      const active = option.mode === this.speedMode
+      btn.setAttribute('aria-checked', String(active))
+      btn.classList.toggle('lt-speed-btn--active', active)
+    }
   }
 
   private resolvePendingConfirm(confirmed: boolean): void {
@@ -472,6 +562,38 @@ export class UICreator {
 
     actions.appendChild(button)
     actions.appendChild(cancelButton)
+
+    // Speed selector
+    const speedControl = document.createElement('div')
+    speedControl.className = 'lt-speed-control'
+
+    const speedLabel = document.createElement('span')
+    speedLabel.className = 'lt-speed-label'
+    speedLabel.textContent = '节奏'
+
+    const speedGroup = document.createElement('div')
+    speedGroup.className = 'lt-speed-group'
+    speedGroup.setAttribute('role', 'radiogroup')
+    speedGroup.setAttribute('aria-label', '并发节奏档位')
+
+    const speedButtons = {} as Record<SpeedMode, HTMLButtonElement>
+    for (const option of SPEED_MODE_OPTIONS) {
+      const speedBtn = document.createElement('button')
+      speedBtn.type = 'button'
+      speedBtn.className = option.mode === 'balanced'
+        ? 'lt-speed-btn lt-speed-btn--active'
+        : 'lt-speed-btn'
+      speedBtn.setAttribute('role', 'radio')
+      speedBtn.setAttribute('aria-checked', String(option.mode === 'balanced'))
+      speedBtn.dataset.speed = option.mode
+      speedBtn.title = option.title
+      speedBtn.textContent = option.label
+      speedButtons[option.mode] = speedBtn
+      speedGroup.appendChild(speedBtn)
+    }
+
+    speedControl.appendChild(speedLabel)
+    speedControl.appendChild(speedGroup)
 
     // Progress
     const progressContainer = document.createElement('div')
@@ -571,6 +693,7 @@ export class UICreator {
     logSection.appendChild(messageList)
 
     body.appendChild(actions)
+    body.appendChild(speedControl)
     body.appendChild(progressContainer)
     body.appendChild(confirmContainer)
     body.appendChild(statsList)
@@ -592,6 +715,8 @@ export class UICreator {
       clearButton,
       button,
       cancelButton,
+      speedGroup,
+      speedButtons,
       progressContainer,
       progressBar,
       progressFill,

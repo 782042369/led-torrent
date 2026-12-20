@@ -33,11 +33,11 @@ src/core/
 
 ### `concurrent.ts`
 - `ConcurrentPool`：头指针 O(1) 队列（`queueHead > 64` 且消费过半时自动压缩），支持按任务 `signal` 取消、`clear(reason?)` 与事件驱动 `waitAll()`。
-- `RateLimiter`：基于 `performance.now()` 单调时钟，在 `await` 前同步预留时间槽消除并发竞态，支持 `AbortSignal` 取消并清理定时器。
-- `BatchTaskExecutor`：默认 `(5, 35)` 并发与速率上限，返回 `BatchTaskResult<T>`（包含 `results: PromiseSettledResult<T>[]`、`completed`、`total`、`aborted`），单个任务失败或 `onProgress` 抛错不影响其余任务。
+- `RateLimiter`：基于 `performance.now()` 单调时钟，在 `await` 前同步预留时间槽消除并发竞态，支持三角分布抖动、周期性换气停顿、AIMD `penalize`/`reward` 与 `AbortSignal` 取消。
+- `BatchTaskExecutor`：提供 `BatchTaskExecutor.fromProfile(SPEED_PROFILES[mode])` 创建拟人并发执行器（默认 `balanced`：3 并发 + 自动降速恢复），返回 `BatchTaskResult<T>`，单个任务失败或回调抛错不影响其余任务。
 
 ### `constants.ts`
-- 集中维护 `API_PATHS`、`SITE_DOMAINS` 与 `DEFAULTS`（超时 `30_000`ms、并发 `5`、每分钟 `35`、最大页数 `200`、GET 重试 `2`、基础退避 `500`ms、最大退避 `10_000`ms）。
+- 集中维护 `API_PATHS`、`SITE_DOMAINS`、`SPEED_PROFILES`（`safe` 2 并发 / `balanced` 3 并发 / `fast` 5 并发）与 `DEFAULTS`（超时 `30_000`ms、并发 `3`、每分钟 `135`、AIMD 退避与恢复阈值、最大页数 `200`、GET 重试 `2`）。
 
 ## 测试覆盖
 

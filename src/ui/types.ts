@@ -20,6 +20,11 @@ export type UIStatus
 export type LogLevel = 'info' | 'success' | 'warning' | 'error'
 
 /**
+ * 速度档位标识（与 core 层保持一致，避免 ui 层反向依赖 core）
+ */
+export type SpeedMode = 'safe' | 'balanced' | 'fast'
+
+/**
  * 面板内二次确认配置
  */
 export interface ConfirmOptions {
@@ -37,13 +42,16 @@ export interface IUIManager {
   setTitle: (title: string) => void
   setStatus: (status: UIStatus, buttonText?: string) => void
   updateButton: (text: string) => void
-  updateProgress: (current: number, total: number, label?: string) => void
+  updateProgress: (current: number, total: number, label?: string, etaSeconds?: number | null) => void
   addMessage: (message: string, level?: LogLevel) => void
   flush: () => void
   clearMessages: () => void
   showStats: (stats: Record<string, number>) => void
   setDisabled: (disabled: boolean) => void
   setOnCancel: (handler: (() => void) | null) => void
+  getSpeedMode: () => SpeedMode
+  setSpeedMode: (mode: SpeedMode) => void
+  onSpeedModeChange: (handler: ((mode: SpeedMode) => void) | null) => void
   requestConfirm: (options: ConfirmOptions) => Promise<boolean>
   getButton: () => HTMLButtonElement
   getHost: () => HTMLDivElement
@@ -63,6 +71,8 @@ export interface UIPanelElements {
   clearButton: HTMLButtonElement
   button: HTMLButtonElement
   cancelButton: HTMLButtonElement
+  speedGroup: HTMLDivElement
+  speedButtons: Record<SpeedMode, HTMLButtonElement>
   progressContainer: HTMLDivElement
   progressBar: HTMLDivElement
   progressFill: HTMLDivElement

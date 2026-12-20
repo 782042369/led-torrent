@@ -572,4 +572,28 @@ describe('router - initApp 端到端集成测试', () => {
       ui.destroy()
     })
   })
+
+  describe('速度档位默认与持久化', () => {
+    beforeEach(() => {
+      globalThis.localStorage.clear()
+    })
+
+    it('领种默认 balanced，弃种默认 safe，切换后持久化并在下次初始化恢复', () => {
+      const claimUi = initApp('https://example.pt/userdetails.php?id=300')!
+      expect(claimUi.getSpeedMode()).toBe('balanced')
+
+      const claimFastBtn = claimUi.getHost().shadowRoot!.querySelector<HTMLButtonElement>('[data-speed="fast"]')!
+      claimFastBtn.click()
+      expect(globalThis.localStorage.getItem('led-torrent:speed-mode:claim')).toBe('fast')
+      claimUi.destroy()
+
+      const claimUiReloaded = initApp('https://example.pt/userdetails.php?id=300')!
+      expect(claimUiReloaded.getSpeedMode()).toBe('fast')
+      claimUiReloaded.destroy()
+
+      const abandonUi = initApp('https://example.pt/claim.php?uid=300')!
+      expect(abandonUi.getSpeedMode()).toBe('safe')
+      abandonUi.destroy()
+    })
+  })
 })

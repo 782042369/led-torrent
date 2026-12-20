@@ -27,10 +27,45 @@ SSD_ADOPT: "/adopt.php"
     PTER: ["pterclub.net", "pterclub.com"],
     SPRING_SUNDAY: "springsunday.net"
   };
+  const SPEED_PROFILES = {
+    safe: {
+      id: "safe",
+      label: "稳健",
+      maxConcurrency: 2,
+      delayRangeMs: [650, 1350],
+      pauseEveryRange: [15, 25],
+      pauseDurationRangeMs: [2e3, 3500]
+    },
+    balanced: {
+      id: "balanced",
+      label: "均衡",
+      maxConcurrency: 3,
+      delayRangeMs: [260, 620],
+      pauseEveryRange: [20, 30],
+      pauseDurationRangeMs: [1200, 2200]
+    },
+    fast: {
+      id: "fast",
+      label: "极速",
+      maxConcurrency: 5,
+      delayRangeMs: [120, 320],
+      pauseEveryRange: [30, 45],
+      pauseDurationRangeMs: [800, 1500]
+    }
+  };
   const DEFAULTS = {
     REQUEST_TIMEOUT_MS: 3e4,
-    MAX_CONCURRENCY: 5,
-    REQUESTS_PER_MINUTE: 35,
+    MAX_CONCURRENCY: 3,
+    REQUESTS_PER_MINUTE: 135,
+    DEFAULT_SPEED_MODE: "balanced",
+    ABANDON_SPEED_MODE: "safe",
+    BACKOFF_MULTIPLIER: 1.8,
+    MAX_DELAY_MULTIPLIER: 4,
+    RECOVERY_STEP: 0.85,
+    RECOVERY_SUCCESS_STREAK: 16,
+    DEFAULT_COOLDOWN_RANGE_MS: [4e3, 8e3],
+    MAX_COOLDOWN_MS: 15e3,
+    FAILURE_STREAK_THRESHOLD: 2,
     MAX_PAGES: 200,
     GET_RETRIES: 2,
     RETRY_BASE_DELAY_MS: 500,
@@ -41,7 +76,8 @@ SSD_ADOPT: "/adopt.php"
     statusText;
     url;
     bodyPreview;
-    constructor(status, statusText, url, bodyPreview) {
+    retryAfterMs;
+    constructor(status, statusText, url, bodyPreview, retryAfterMs) {
       const statusLabel = statusText ? `${status} ${statusText}` : `${status}`;
       super(`HTTP ${statusLabel} (${url})`);
       this.name = "HttpError";
@@ -49,6 +85,7 @@ SSD_ADOPT: "/adopt.php"
       this.statusText = statusText;
       this.url = url;
       this.bodyPreview = bodyPreview;
+      this.retryAfterMs = retryAfterMs;
     }
   }
   class TimeoutError extends Error {
@@ -226,7 +263,9 @@ SSD_ADOPT: "/adopt.php"
         signal: controller.signal
       });
       if (!response.ok) {
-        onRetryAfter(response.headers.get("retry-after"));
+        const retryAfterHeader = response.headers.get("retry-after");
+        onRetryAfter(retryAfterHeader);
+        const retryAfterMs = parseRetryAfterMs(retryAfterHeader) ?? void 0;
         let bodyPreview;
         try {
           const raw = await response.text();
@@ -236,7 +275,7 @@ SSD_ADOPT: "/adopt.php"
         } catch {
           bodyPreview = void 0;
         }
-        throw new HttpError(response.status, response.statusText, requestUrl, bodyPreview);
+        throw new HttpError(response.status, response.statusText, requestUrl, bodyPreview, retryAfterMs);
       }
       if (responseType === "text") {
         return { data: await response.text() };
@@ -433,6 +472,32 @@ SSD_ADOPT: "/adopt.php"
     });
   }
   const QUEUE_COMPACT_THRESHOLD = 64;
+  const MIN_THROTTLE_COOLDOWN_MS = 1e3;
+  const THROTTLE_HTTP_STATUSES = new Set([403, 429, 503]);
+  function assertValidRange(name, range, minAllowed) {
+    const [min, max] = range;
+    if (typeof min !== "number" || typeof max !== "number" || !Number.isFinite(min) || !Number.isFinite(max) || min < minAllowed || max < min) {
+      throw new RangeError(`${name} must be finite [min, max] with ${minAllowed} <= min <= max, got [${min}, ${max}]`);
+    }
+    return [min, max];
+  }
+  function sampleTriangular(min, max, random) {
+    if (min === max) {
+      return min;
+    }
+    const u = (random() + random()) / 2;
+    const clamped = Math.min(1, Math.max(0, u));
+    return min + (max - min) * clamped;
+  }
+  function sampleInt(min, max, random) {
+    const low = Math.ceil(min);
+    const high = Math.floor(max);
+    if (high <= low) {
+      return low;
+    }
+    const clamped = Math.min(0.999999, Math.max(0, random()));
+    return low + Math.floor(clamped * (high - low + 1));
+  }
   function createAbortError(reason) {
     if (typeof DOMException !== "undefined" && reason instanceof DOMException && reason.name === "AbortError") {
       return reason;
@@ -562,21 +627,47 @@ waitAll() {
   }
   class RateLimiter {
     minInterval;
+    delayRangeMs;
+    pauseEveryRange;
+    pauseDurationRangeMs;
+    random;
     nextAvailableTime = 0;
-    constructor(requestsPerMinute) {
+    cooldownUntil = 0;
+    delayMultiplier = 1;
+    requestCount = 0;
+    nextPauseAt = Number.POSITIVE_INFINITY;
+    constructor(requestsPerMinute, options = {}) {
       if (typeof requestsPerMinute !== "number" || !Number.isFinite(requestsPerMinute) || requestsPerMinute <= 0) {
         throw new RangeError(`requestsPerMinute must be a finite number > 0, got ${requestsPerMinute}`);
       }
       this.minInterval = 6e4 / requestsPerMinute;
+      this.random = options.random ?? Math.random;
+      if (options.delayRangeMs) {
+        this.delayRangeMs = assertValidRange("delayRangeMs", options.delayRangeMs, 0);
+      }
+      if (options.pauseEveryRange) {
+        this.pauseEveryRange = assertValidRange("pauseEveryRange", options.pauseEveryRange, 1);
+      }
+      if (options.pauseDurationRangeMs) {
+        this.pauseDurationRangeMs = assertValidRange("pauseDurationRangeMs", options.pauseDurationRangeMs, 0);
+      }
+      this.scheduleNextPause();
     }
 async wait(signal) {
       if (signal?.aborted) {
         throw createAbortError(signal.reason);
       }
       const now = performance.now();
-      const scheduled = Math.max(now, this.nextAvailableTime);
-      this.nextAvailableTime = scheduled + this.minInterval;
-      const waitTime = scheduled - now;
+      const baseStart = Math.max(now, this.nextAvailableTime, this.cooldownUntil);
+      const baseStep = this.sampleStepDelay() * this.delayMultiplier;
+      this.requestCount++;
+      let extraPause = 0;
+      if (this.pauseDurationRangeMs && this.requestCount >= this.nextPauseAt) {
+        extraPause = sampleTriangular(this.pauseDurationRangeMs[0], this.pauseDurationRangeMs[1], this.random);
+        this.scheduleNextPause();
+      }
+      this.nextAvailableTime = baseStart + baseStep + extraPause;
+      const waitTime = baseStart - now;
       if (waitTime <= 0) {
         return;
       }
@@ -595,19 +686,104 @@ async wait(signal) {
         signal?.addEventListener("abort", onAbort, { once: true });
       });
     }
+penalize(cooldownMs = 0) {
+      const safeCooldown = Number.isFinite(cooldownMs) ? Math.max(0, cooldownMs) : 0;
+      this.delayMultiplier = Math.min(
+        DEFAULTS.MAX_DELAY_MULTIPLIER,
+        Math.round(this.delayMultiplier * DEFAULTS.BACKOFF_MULTIPLIER * 100) / 100
+      );
+      if (safeCooldown > 0) {
+        const target = performance.now() + safeCooldown;
+        if (target > this.cooldownUntil) {
+          this.cooldownUntil = target;
+        }
+        if (target > this.nextAvailableTime) {
+          this.nextAvailableTime = target;
+        }
+      }
+      return {
+        multiplier: this.delayMultiplier,
+        cooldownMs: safeCooldown
+      };
+    }
+reward() {
+      if (this.delayMultiplier <= 1) {
+        return false;
+      }
+      const next = this.delayMultiplier * DEFAULTS.RECOVERY_STEP;
+      this.delayMultiplier = next <= 1.05 ? 1 : Math.round(next * 100) / 100;
+      return true;
+    }
+getDelayMultiplier() {
+      return this.delayMultiplier;
+    }
 reset() {
       this.nextAvailableTime = 0;
+      this.cooldownUntil = 0;
+      this.delayMultiplier = 1;
+      this.requestCount = 0;
+      this.scheduleNextPause();
     }
+    sampleStepDelay() {
+      if (!this.delayRangeMs) {
+        return this.minInterval;
+      }
+      return sampleTriangular(this.delayRangeMs[0], this.delayRangeMs[1], this.random);
+    }
+    scheduleNextPause() {
+      if (!this.pauseEveryRange || !this.pauseDurationRangeMs) {
+        this.nextPauseAt = Number.POSITIVE_INFINITY;
+        return;
+      }
+      this.nextPauseAt = this.requestCount + sampleInt(this.pauseEveryRange[0], this.pauseEveryRange[1], this.random);
+    }
+  }
+  function getThrottleReason(error, consecutiveFailures) {
+    if (error instanceof HttpError && THROTTLE_HTTP_STATUSES.has(error.status)) {
+      return `HTTP ${error.status}`;
+    }
+    if (error instanceof TimeoutError) {
+      return "请求超时";
+    }
+    if (consecutiveFailures >= DEFAULTS.FAILURE_STREAK_THRESHOLD) {
+      return `连续失败 ${consecutiveFailures} 次`;
+    }
+    return null;
   }
   class BatchTaskExecutor {
     pool;
     limiter;
-    constructor(maxConcurrency = DEFAULTS.MAX_CONCURRENCY, requestsPerMinute = DEFAULTS.REQUESTS_PER_MINUTE) {
+    defaultAdaptive;
+    constructor(maxConcurrency = DEFAULTS.MAX_CONCURRENCY, requestsPerMinute = DEFAULTS.REQUESTS_PER_MINUTE, rateLimiterOptions, defaultAdaptive = false) {
       this.pool = new ConcurrentPool(maxConcurrency);
-      this.limiter = new RateLimiter(requestsPerMinute);
+      this.limiter = new RateLimiter(requestsPerMinute, rateLimiterOptions);
+      this.defaultAdaptive = defaultAdaptive;
+    }
+static fromProfile(profile, options = {}) {
+      const avgDelayMs = (profile.delayRangeMs[0] + profile.delayRangeMs[1]) / 2;
+      const equivalentRpm = avgDelayMs > 0 ? 6e4 / avgDelayMs : DEFAULTS.REQUESTS_PER_MINUTE;
+      return new BatchTaskExecutor(
+        profile.maxConcurrency,
+        equivalentRpm,
+        {
+          delayRangeMs: profile.delayRangeMs,
+          pauseEveryRange: profile.pauseEveryRange,
+          pauseDurationRangeMs: profile.pauseDurationRangeMs,
+          random: options.random
+        },
+        options.adaptive ?? true
+      );
     }
 async executeAll(tasks, options = {}) {
-      const { signal, onProgress } = options;
+      const {
+        signal,
+        onProgress,
+        adaptive = this.defaultAdaptive,
+        cooldownRangeMs = DEFAULTS.DEFAULT_COOLDOWN_RANGE_MS,
+        random = Math.random,
+        onThrottle,
+        onRecover
+      } = options;
       const total = tasks.length;
       if (total === 0) {
         return {
@@ -620,12 +796,20 @@ async executeAll(tasks, options = {}) {
       const results = Array.from({ length: total });
       let completed = 0;
       let aborted = Boolean(signal?.aborted);
+      let consecutiveFailures = 0;
+      let consecutiveSuccesses = 0;
       const notifyProgress = () => {
         if (!onProgress) {
           return;
         }
         try {
           onProgress(completed, total);
+        } catch {
+        }
+      };
+      const safeNotify = (callback) => {
+        try {
+          callback();
         } catch {
         }
       };
@@ -645,11 +829,38 @@ async executeAll(tasks, options = {}) {
           (value) => {
             results[index] = { status: "fulfilled", value };
             completed++;
+            if (adaptive) {
+              consecutiveFailures = 0;
+              consecutiveSuccesses++;
+              if (consecutiveSuccesses >= DEFAULTS.RECOVERY_SUCCESS_STREAK) {
+                consecutiveSuccesses = 0;
+                if (this.limiter.reward() && onRecover) {
+                  const multiplier = this.limiter.getDelayMultiplier();
+                  safeNotify(() => onRecover({ multiplier }));
+                }
+              }
+            }
             notifyProgress();
           },
           (reason) => {
-            if (signal?.aborted) {
+            if (signal?.aborted || isAbortError(reason)) {
               aborted = true;
+            } else if (adaptive) {
+              consecutiveSuccesses = 0;
+              consecutiveFailures++;
+              const throttleReason = getThrottleReason(reason, consecutiveFailures);
+              if (throttleReason) {
+                consecutiveFailures = 0;
+                const cooldownMs = reason instanceof HttpError && reason.retryAfterMs !== void 0 ? Math.min(DEFAULTS.MAX_COOLDOWN_MS, Math.max(MIN_THROTTLE_COOLDOWN_MS, reason.retryAfterMs)) : Math.round(sampleTriangular(cooldownRangeMs[0], cooldownRangeMs[1], random));
+                const penalized = this.limiter.penalize(cooldownMs);
+                if (onThrottle) {
+                  safeNotify(() => onThrottle({
+                    reason: throttleReason,
+                    cooldownMs: penalized.cooldownMs,
+                    multiplier: penalized.multiplier
+                  }));
+                }
+              }
             }
             results[index] = { status: "rejected", reason };
             completed++;
@@ -720,15 +931,42 @@ async executeBatch(ids, ui, executeOne, options) {
           aborted: Boolean(signal?.aborted)
         };
       }
-      const executor = new BatchTaskExecutor(
+      const hasCustomLimits = options?.speedMode === void 0 && (options?.maxConcurrency !== void 0 || options?.requestsPerMinute !== void 0);
+      const executor = hasCustomLimits ? new BatchTaskExecutor(
         options?.maxConcurrency ?? DEFAULTS.MAX_CONCURRENCY,
-        options?.requestsPerMinute ?? DEFAULTS.REQUESTS_PER_MINUTE
+        options?.requestsPerMinute ?? DEFAULTS.REQUESTS_PER_MINUTE,
+        void 0,
+        options?.adaptive ?? false
+      ) : BatchTaskExecutor.fromProfile(
+        SPEED_PROFILES[options?.speedMode ?? DEFAULTS.DEFAULT_SPEED_MODE],
+        { adaptive: options?.adaptive ?? true }
       );
+      const startedAt = performance.now();
       const tasks = ids.map((id) => () => executeOne(id, signal));
       const batchResult = await executor.executeAll(tasks, {
         signal,
         onProgress: (current, total) => {
-          ui.updateProgress(current, total);
+          let etaSeconds;
+          if (current >= 3 && current < total) {
+            const elapsedSec = (performance.now() - startedAt) / 1e3;
+            if (elapsedSec > 0) {
+              etaSeconds = elapsedSec / current * (total - current);
+            }
+          }
+          ui.updateProgress(current, total, void 0, etaSeconds);
+        },
+        onThrottle: ({ reason, cooldownMs, multiplier }) => {
+          const seconds = Math.max(1, Math.round(cooldownMs / 1e3));
+          ui.addMessage(
+            `检测到 ${reason}，已自动降速（×${multiplier}）并冷却 ${seconds} 秒`,
+            "warning"
+          );
+          ui.flush();
+        },
+        onRecover: ({ multiplier }) => {
+          const suffix = multiplier <= 1 ? "已恢复至目标节奏" : `当前倍率 ×${multiplier}`;
+          ui.addMessage(`站点响应恢复正常，${suffix}`, "info");
+          ui.flush();
         }
       });
       for (const result of batchResult.results) {
@@ -1028,7 +1266,7 @@ async abandonTorrents(claimIds, ui, options) {
     }
   }
   const springAdapter = new SpringSiteAdapter();
-  const panelStyles = '@charset "UTF-8";@keyframes lt-slide-in{0%{opacity:0;transform:translate(-10px)}to{opacity:1;transform:translate(0)}}@keyframes lt-pulse{0%,to{opacity:1;transform:scale(1)}50%{opacity:.5;transform:scale(.85)}}@keyframes lt-top-bubbles{0%{background-position:5% 90%,10% 90%,10% 90%,15% 90%,25% 90%,25% 90%,40% 90%,55% 90%,70% 90%}50%{background-position:0% 80%,0% 20%,10% 40%,20% 0%,30% 30%,22% 50%,50% 50%,65% 20%,90% 30%}to{background-position:0% 70%,0% 10%,10% 30%,20% -10%,30% 20%,22% 40%,50% 40%,65% 10%,90% 20%;background-size:0% 0%,0% 0%,0% 0%,0% 0%,0% 0%,0% 0%,0% 0%,0% 0%,0% 0%}}@keyframes lt-bottom-bubbles{0%{background-position:10% -10%,30% 10%,55% -10%,70% -10%,85% -10%,70% -10%,70% 0%}50%{background-position:0% 80%,20% 80%,45% 60%,60% 100%,75% 70%,95% 60%,105% 0%}to{background-position:0% 90%,20% 90%,45% 70%,60% 110%,75% 80%,95% 70%,110% 10%;background-size:0% 0%,0% 0%,0% 0%,0% 0%,0% 0%,0% 0%,0% 0%}}:host{all:initial;position:fixed;top:80px;left:20px;z-index:2147483000;display:block;font-family:-apple-system,BlinkMacSystemFont,Segoe UI,Roboto,PingFang SC,Microsoft YaHei,sans-serif;font-size:13px;line-height:1.5;color:#f8fafc;color-scheme:dark;box-sizing:border-box}:host([hidden]){display:none}*,*:before,*:after{box-sizing:border-box}[hidden]{display:none!important}.lt-panel{display:flex;flex-direction:column;gap:10px;width:300px;max-width:calc(100vw - 32px);max-height:calc(100vh - 96px);padding:12px;overflow:hidden;background:#0f172aeb;border:1px solid rgba(148,163,184,.24);border-radius:14px;box-shadow:0 18px 40px #0206178c,0 2px 10px #02061759;backdrop-filter:blur(12px);-webkit-backdrop-filter:blur(12px);color:#f8fafc;text-align:left}.lt-panel--collapsed{width:auto;max-width:calc(100vw - 32px);padding:8px 12px;gap:0;border-radius:999px}.lt-panel--collapsed .lt-body{display:none}.lt-header{display:flex;align-items:center;justify-content:space-between;gap:8px;min-width:0}.lt-title-group{display:flex;align-items:center;gap:8px;min-width:0;flex:1}.lt-status-dot{flex:0 0 auto;width:8px;height:8px;border-radius:999px;background:#94a3b8;box-shadow:0 0 0 2px #94a3b833;transition:background-color .25s ease,box-shadow .25s ease}.lt-panel[data-status=loading] .lt-status-dot,.lt-panel[data-status=running] .lt-status-dot{background:#38bdf8;box-shadow:0 0 0 2px #38bdf847;animation:lt-pulse 1.4s ease-in-out infinite}.lt-panel[data-status=cancelling] .lt-status-dot,.lt-panel[data-status=cancelled] .lt-status-dot{background:#eab308;box-shadow:0 0 0 2px #eab30847}.lt-panel[data-status=cancelling] .lt-status-dot{animation:lt-pulse 1s ease-in-out infinite}.lt-panel[data-status=success] .lt-status-dot{background:#22c55e;box-shadow:0 0 0 2px #22c55e47}.lt-panel[data-status=error] .lt-status-dot{background:#ef4444;box-shadow:0 0 0 2px #ef444447}.lt-title{margin:0;font-size:13px;font-weight:600;line-height:1.3;color:#f8fafc;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.lt-header-actions{display:flex;align-items:center;gap:6px;flex:0 0 auto}.lt-body{display:flex;flex-direction:column;gap:10px;min-height:0;flex:1;overflow:hidden}.lt-actions{display:flex;align-items:stretch;gap:8px}.lt-progress{display:flex;flex-direction:column;gap:6px;padding:9px 10px;background:#1e293be0;border:1px solid rgba(148,163,184,.24);border-radius:10px}.lt-progress-header{display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:12px;line-height:1.3}.lt-progress-label{color:#cbd5e1;font-weight:500;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.lt-progress-text{flex:0 0 auto;color:#f8fafc;font-variant-numeric:tabular-nums;font-weight:600}.lt-progress-track{width:100%;height:7px;overflow:hidden;border-radius:999px;background:#94a3b838}.lt-progress-fill{width:0%;height:100%;border-radius:999px;background:linear-gradient(90deg,#d4006c,#38bdf8);transition:width .25s ease}.lt-confirm{display:flex;flex-direction:column;gap:8px;padding:10px 11px;background:#7f1d1d47;border:1px solid rgba(239,68,68,.55);border-left:3px solid #ef4444;border-radius:10px}.lt-confirm-title{margin:0;font-size:13px;font-weight:600;line-height:1.35;color:#f8fafc}.lt-confirm-message{margin:0;font-size:12px;line-height:1.5;color:#e2e8f0;overflow-wrap:anywhere}.lt-confirm-actions{display:flex;align-items:center;justify-content:flex-end;gap:8px}@media(max-width:480px){:host{top:16px;left:16px}.lt-panel{width:calc(100vw - 32px);max-height:calc(100vh - 32px)}}@media(prefers-reduced-motion:reduce){.lt-panel,.lt-panel *,.lt-panel *:before,.lt-panel *:after{animation-duration:.01ms!important;animation-iteration-count:1!important;transition-duration:.01ms!important}}.lt-stats{display:flex;flex-wrap:wrap;gap:6px;margin:0;padding:0;list-style:none}.lt-stats:empty{display:none}.lt-stat-badge{display:inline-flex;align-items:center;gap:4px;margin:0;padding:3px 8px;background:#1e293be0;border:1px solid rgba(148,163,184,.24);border-radius:999px;font-size:11px;line-height:1.4;color:#cbd5e1;overflow-wrap:anywhere}.lt-stat-value{color:#f8fafc;font-weight:700;font-variant-numeric:tabular-nums}.lt-log-section{display:flex;flex-direction:column;gap:4px;min-height:0;flex:1}.lt-log-notice{margin:0;padding:2px 4px;font-size:11px;line-height:1.3;color:#94a3b8;text-align:center}.lt-log-list{margin:0;padding:0;list-style:none;max-height:280px;overflow-y:auto;overflow-x:hidden;scrollbar-width:thin;scrollbar-color:rgba(148,163,184,.45) transparent}.lt-log-list:empty{display:none}.lt-log-list:focus-visible{outline:2px solid #38bdf8;outline-offset:2px;border-radius:6px}.lt-log-list::-webkit-scrollbar{width:6px}.lt-log-list::-webkit-scrollbar-track{background:transparent}.lt-log-list::-webkit-scrollbar-thumb{background:#94a3b866;border-radius:3px}.lt-log-list::-webkit-scrollbar-thumb:hover{background:#94a3b8a6}.lt-log-item{margin:0 0 6px;padding:7px 10px;background:#1e293be0;border:1px solid rgba(148,163,184,.24);border-left:3px solid #38bdf8;border-radius:8px;color:#e2e8f0;font-size:12px;font-weight:500;line-height:1.45;list-style:none;overflow-wrap:anywhere}.lt-log-item:last-child{margin-bottom:0}.lt-log-item--animated{animation:lt-slide-in .25s ease-out}.lt-log-item--info{border-left-color:#38bdf8}.lt-log-item--success{border-left-color:#22c55e;color:#86efac}.lt-log-item--warning{border-left-color:#eab308;color:#fde047}.lt-log-item--error{border-left-color:#ef4444;color:#fca5a5}.lt-btn{position:relative;isolation:isolate;display:inline-flex;align-items:center;justify-content:center;flex:1;min-width:0;min-height:38px;margin:0;padding:9px 14px;appearance:none;border:1px solid transparent;border-radius:10px;background:linear-gradient(135deg,#d4006c,#a30052);box-shadow:0 4px 14px #a3005261;color:#f8fafc;font-family:inherit;font-size:13px;font-weight:600;line-height:1.35;text-align:center;cursor:pointer;-webkit-user-select:none;user-select:none;overflow-wrap:anywhere;transition:transform .16s ease,box-shadow .25s ease,background .25s ease,border-color .16s ease,opacity .16s ease}.lt-btn:hover:not(:disabled){background:linear-gradient(135deg,#b8005d,#8c0046);box-shadow:0 6px 18px #a300527a;transform:translateY(-1px)}.lt-btn:active:not(:disabled){background:linear-gradient(135deg,#9e0050,#75003a);transform:scale(.98) translateY(0);box-shadow:0 2px 8px #75003a66}.lt-btn:disabled{opacity:.65;cursor:not-allowed;transform:none}.lt-btn:focus-visible{outline:2px solid #f8fafc;outline-offset:2px}.lt-btn:before,.lt-btn:after{position:absolute;left:-20%;z-index:-1;display:none;width:140%;height:100%;content:"";background-repeat:no-repeat;pointer-events:none}.lt-btn:before{top:-75%;background-image:radial-gradient(circle,#ff2d8f 20%,transparent 20%),radial-gradient(circle,transparent 20%,#ff2d8f 20%,transparent 30%),radial-gradient(circle,#ff2d8f 20%,transparent 20%),radial-gradient(circle,#ff2d8f 20%,transparent 20%),radial-gradient(circle,transparent 10%,#ff2d8f 15%,transparent 20%),radial-gradient(circle,#ff2d8f 20%,transparent 20%),radial-gradient(circle,#ff2d8f 20%,transparent 20%),radial-gradient(circle,#ff2d8f 20%,transparent 20%),radial-gradient(circle,#ff2d8f 20%,transparent 20%);background-size:10% 10%,20% 20%,15% 15%,20% 20%,18% 18%,10% 10%,15% 15%,10% 10%,18% 18%}.lt-btn:after{bottom:-75%;background-image:radial-gradient(circle,#ff2d8f 20%,transparent 20%),radial-gradient(circle,#ff2d8f 20%,transparent 20%),radial-gradient(circle,transparent 10%,#ff2d8f 15%,transparent 20%),radial-gradient(circle,#ff2d8f 20%,transparent 20%),radial-gradient(circle,#ff2d8f 20%,transparent 20%),radial-gradient(circle,#ff2d8f 20%,transparent 20%),radial-gradient(circle,#ff2d8f 20%,transparent 20%);background-size:15% 15%,20% 20%,18% 18%,20% 20%,15% 15%,10% 10%,20% 20%}.lt-btn--animate:before{display:block;animation:lt-top-bubbles ease-in-out .75s forwards}.lt-btn--animate:after{display:block;animation:lt-bottom-bubbles ease-in-out .75s forwards}.lt-btn--danger{background:linear-gradient(135deg,#dc2626,#991b1b);box-shadow:0 4px 14px #991b1b61}.lt-btn--danger:hover:not(:disabled){background:linear-gradient(135deg,#b91c1c,#7f1d1d);box-shadow:0 6px 18px #991b1b80}.lt-btn--danger:active:not(:disabled){background:linear-gradient(135deg,#7f1d1d 0% 100%)}.lt-btn--success{background:linear-gradient(135deg,#15803d,#166534);box-shadow:0 4px 12px #15803d59}.lt-btn--success:hover:not(:disabled){background:linear-gradient(135deg,#166534,#14532d);box-shadow:0 6px 16px #15803d73}.lt-btn--error{background:linear-gradient(135deg,#b91c1c,#7f1d1d);border-color:#ef44448c;box-shadow:0 4px 14px #991b1b61}.lt-btn--cancel,.lt-btn--secondary{flex:0 0 auto;background:#334155b8;border-color:#94a3b86b;box-shadow:none;color:#f8fafc;white-space:nowrap}.lt-btn--cancel:hover:not(:disabled),.lt-btn--secondary:hover:not(:disabled){background:#475569d9;box-shadow:none}.lt-btn--cancel:active:not(:disabled),.lt-btn--secondary:active:not(:disabled){background:#334155f2;box-shadow:none}.lt-btn--sm{flex:0 0 auto;min-height:30px;padding:5px 12px;font-size:12px;border-radius:6px}.lt-icon-btn{display:inline-flex;align-items:center;justify-content:center;min-width:24px;height:24px;margin:0;padding:0 6px;appearance:none;border:1px solid rgba(148,163,184,.24);border-radius:6px;background:#1e293be0;color:#cbd5e1;font-family:inherit;font-size:12px;font-weight:600;line-height:1;cursor:pointer;-webkit-user-select:none;user-select:none;transition:background-color .16s ease,border-color .16s ease,color .16s ease}.lt-icon-btn:hover:not(:disabled){background:#475569d9;border-color:#94a3b86b;color:#f8fafc}.lt-icon-btn:disabled{opacity:.45;cursor:not-allowed}.lt-icon-btn:focus-visible{outline:2px solid #f8fafc;outline-offset:2px}';
+  const panelStyles = '@charset "UTF-8";@keyframes lt-slide-in{0%{opacity:0;transform:translate(-10px)}to{opacity:1;transform:translate(0)}}@keyframes lt-pulse{0%,to{opacity:1;transform:scale(1)}50%{opacity:.5;transform:scale(.85)}}@keyframes lt-top-bubbles{0%{background-position:5% 90%,10% 90%,10% 90%,15% 90%,25% 90%,25% 90%,40% 90%,55% 90%,70% 90%}50%{background-position:0% 80%,0% 20%,10% 40%,20% 0%,30% 30%,22% 50%,50% 50%,65% 20%,90% 30%}to{background-position:0% 70%,0% 10%,10% 30%,20% -10%,30% 20%,22% 40%,50% 40%,65% 10%,90% 20%;background-size:0% 0%,0% 0%,0% 0%,0% 0%,0% 0%,0% 0%,0% 0%,0% 0%,0% 0%}}@keyframes lt-bottom-bubbles{0%{background-position:10% -10%,30% 10%,55% -10%,70% -10%,85% -10%,70% -10%,70% 0%}50%{background-position:0% 80%,20% 80%,45% 60%,60% 100%,75% 70%,95% 60%,105% 0%}to{background-position:0% 90%,20% 90%,45% 70%,60% 110%,75% 80%,95% 70%,110% 10%;background-size:0% 0%,0% 0%,0% 0%,0% 0%,0% 0%,0% 0%,0% 0%}}:host{all:initial;position:fixed;top:80px;left:20px;z-index:2147483000;display:block;font-family:-apple-system,BlinkMacSystemFont,Segoe UI,Roboto,PingFang SC,Microsoft YaHei,sans-serif;font-size:13px;line-height:1.5;color:#f8fafc;color-scheme:dark;box-sizing:border-box}:host([hidden]){display:none}*,*:before,*:after{box-sizing:border-box}[hidden]{display:none!important}.lt-panel{display:flex;flex-direction:column;gap:10px;width:300px;max-width:calc(100vw - 32px);max-height:calc(100vh - 96px);padding:12px;overflow:hidden;background:#0f172aeb;border:1px solid rgba(148,163,184,.24);border-radius:14px;box-shadow:0 18px 40px #0206178c,0 2px 10px #02061759;backdrop-filter:blur(12px);-webkit-backdrop-filter:blur(12px);color:#f8fafc;text-align:left}.lt-panel--collapsed{width:auto;max-width:calc(100vw - 32px);padding:8px 12px;gap:0;border-radius:999px}.lt-panel--collapsed .lt-body{display:none}.lt-header{display:flex;align-items:center;justify-content:space-between;gap:8px;min-width:0}.lt-title-group{display:flex;align-items:center;gap:8px;min-width:0;flex:1}.lt-status-dot{flex:0 0 auto;width:8px;height:8px;border-radius:999px;background:#94a3b8;box-shadow:0 0 0 2px #94a3b833;transition:background-color .25s ease,box-shadow .25s ease}.lt-panel[data-status=loading] .lt-status-dot,.lt-panel[data-status=running] .lt-status-dot{background:#38bdf8;box-shadow:0 0 0 2px #38bdf847;animation:lt-pulse 1.4s ease-in-out infinite}.lt-panel[data-status=cancelling] .lt-status-dot,.lt-panel[data-status=cancelled] .lt-status-dot{background:#eab308;box-shadow:0 0 0 2px #eab30847}.lt-panel[data-status=cancelling] .lt-status-dot{animation:lt-pulse 1s ease-in-out infinite}.lt-panel[data-status=success] .lt-status-dot{background:#22c55e;box-shadow:0 0 0 2px #22c55e47}.lt-panel[data-status=error] .lt-status-dot{background:#ef4444;box-shadow:0 0 0 2px #ef444447}.lt-title{margin:0;font-size:13px;font-weight:600;line-height:1.3;color:#f8fafc;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.lt-header-actions{display:flex;align-items:center;gap:6px;flex:0 0 auto}.lt-body{display:flex;flex-direction:column;gap:10px;min-height:0;flex:1;overflow:hidden}.lt-actions{display:flex;align-items:stretch;gap:8px}.lt-speed-control{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:4px 6px 4px 10px;background:#1e293be0;border:1px solid rgba(148,163,184,.24);border-radius:10px}.lt-speed-label{flex:0 0 auto;font-size:12px;font-weight:500;color:#cbd5e1;-webkit-user-select:none;user-select:none}.lt-speed-group{display:inline-flex;align-items:center;gap:3px;padding:2px;background:#94a3b838;border-radius:6px}.lt-speed-btn{margin:0;padding:3px 10px;appearance:none;border:1px solid transparent;border-radius:5px;background:transparent;color:#cbd5e1;font-family:inherit;font-size:11px;font-weight:600;line-height:1.3;cursor:pointer;-webkit-user-select:none;user-select:none;transition:background-color .16s ease,color .16s ease,border-color .16s ease}.lt-speed-btn:hover:not(:disabled):not(.lt-speed-btn--active){color:#f8fafc;background:#94a3b829}.lt-speed-btn--active{background:linear-gradient(135deg,#d4006c,#a30052);color:#f8fafc;border-color:#ffffff1f}.lt-speed-btn:disabled{opacity:.55;cursor:not-allowed}.lt-speed-btn:focus-visible{outline:2px solid #f8fafc;outline-offset:1px}.lt-progress{display:flex;flex-direction:column;gap:6px;padding:9px 10px;background:#1e293be0;border:1px solid rgba(148,163,184,.24);border-radius:10px}.lt-progress-header{display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:12px;line-height:1.3}.lt-progress-label{color:#cbd5e1;font-weight:500;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.lt-progress-text{flex:0 0 auto;color:#f8fafc;font-variant-numeric:tabular-nums;font-weight:600}.lt-progress-track{width:100%;height:7px;overflow:hidden;border-radius:999px;background:#94a3b838}.lt-progress-fill{width:0%;height:100%;border-radius:999px;background:linear-gradient(90deg,#d4006c,#38bdf8);transition:width .25s ease}.lt-confirm{display:flex;flex-direction:column;gap:8px;padding:10px 11px;background:#7f1d1d47;border:1px solid rgba(239,68,68,.55);border-left:3px solid #ef4444;border-radius:10px}.lt-confirm-title{margin:0;font-size:13px;font-weight:600;line-height:1.35;color:#f8fafc}.lt-confirm-message{margin:0;font-size:12px;line-height:1.5;color:#e2e8f0;overflow-wrap:anywhere}.lt-confirm-actions{display:flex;align-items:center;justify-content:flex-end;gap:8px}@media(max-width:480px){:host{top:16px;left:16px}.lt-panel{width:calc(100vw - 32px);max-height:calc(100vh - 32px)}}@media(prefers-reduced-motion:reduce){.lt-panel,.lt-panel *,.lt-panel *:before,.lt-panel *:after{animation-duration:.01ms!important;animation-iteration-count:1!important;transition-duration:.01ms!important}}.lt-stats{display:flex;flex-wrap:wrap;gap:6px;margin:0;padding:0;list-style:none}.lt-stats:empty{display:none}.lt-stat-badge{display:inline-flex;align-items:center;gap:4px;margin:0;padding:3px 8px;background:#1e293be0;border:1px solid rgba(148,163,184,.24);border-radius:999px;font-size:11px;line-height:1.4;color:#cbd5e1;overflow-wrap:anywhere}.lt-stat-value{color:#f8fafc;font-weight:700;font-variant-numeric:tabular-nums}.lt-log-section{display:flex;flex-direction:column;gap:4px;min-height:0;flex:1}.lt-log-notice{margin:0;padding:2px 4px;font-size:11px;line-height:1.3;color:#94a3b8;text-align:center}.lt-log-list{margin:0;padding:0;list-style:none;max-height:280px;overflow-y:auto;overflow-x:hidden;scrollbar-width:thin;scrollbar-color:rgba(148,163,184,.45) transparent}.lt-log-list:empty{display:none}.lt-log-list:focus-visible{outline:2px solid #38bdf8;outline-offset:2px;border-radius:6px}.lt-log-list::-webkit-scrollbar{width:6px}.lt-log-list::-webkit-scrollbar-track{background:transparent}.lt-log-list::-webkit-scrollbar-thumb{background:#94a3b866;border-radius:3px}.lt-log-list::-webkit-scrollbar-thumb:hover{background:#94a3b8a6}.lt-log-item{margin:0 0 6px;padding:7px 10px;background:#1e293be0;border:1px solid rgba(148,163,184,.24);border-left:3px solid #38bdf8;border-radius:8px;color:#e2e8f0;font-size:12px;font-weight:500;line-height:1.45;list-style:none;overflow-wrap:anywhere}.lt-log-item:last-child{margin-bottom:0}.lt-log-item--animated{animation:lt-slide-in .25s ease-out}.lt-log-item--info{border-left-color:#38bdf8}.lt-log-item--success{border-left-color:#22c55e;color:#86efac}.lt-log-item--warning{border-left-color:#eab308;color:#fde047}.lt-log-item--error{border-left-color:#ef4444;color:#fca5a5}.lt-btn{position:relative;isolation:isolate;display:inline-flex;align-items:center;justify-content:center;flex:1;min-width:0;min-height:38px;margin:0;padding:9px 14px;appearance:none;border:1px solid transparent;border-radius:10px;background:linear-gradient(135deg,#d4006c,#a30052);box-shadow:0 4px 14px #a3005261;color:#f8fafc;font-family:inherit;font-size:13px;font-weight:600;line-height:1.35;text-align:center;cursor:pointer;-webkit-user-select:none;user-select:none;overflow-wrap:anywhere;transition:transform .16s ease,box-shadow .25s ease,background .25s ease,border-color .16s ease,opacity .16s ease}.lt-btn:hover:not(:disabled){background:linear-gradient(135deg,#b8005d,#8c0046);box-shadow:0 6px 18px #a300527a;transform:translateY(-1px)}.lt-btn:active:not(:disabled){background:linear-gradient(135deg,#9e0050,#75003a);transform:scale(.98) translateY(0);box-shadow:0 2px 8px #75003a66}.lt-btn:disabled{opacity:.65;cursor:not-allowed;transform:none}.lt-btn:focus-visible{outline:2px solid #f8fafc;outline-offset:2px}.lt-btn:before,.lt-btn:after{position:absolute;left:-20%;z-index:-1;display:none;width:140%;height:100%;content:"";background-repeat:no-repeat;pointer-events:none}.lt-btn:before{top:-75%;background-image:radial-gradient(circle,#ff2d8f 20%,transparent 20%),radial-gradient(circle,transparent 20%,#ff2d8f 20%,transparent 30%),radial-gradient(circle,#ff2d8f 20%,transparent 20%),radial-gradient(circle,#ff2d8f 20%,transparent 20%),radial-gradient(circle,transparent 10%,#ff2d8f 15%,transparent 20%),radial-gradient(circle,#ff2d8f 20%,transparent 20%),radial-gradient(circle,#ff2d8f 20%,transparent 20%),radial-gradient(circle,#ff2d8f 20%,transparent 20%),radial-gradient(circle,#ff2d8f 20%,transparent 20%);background-size:10% 10%,20% 20%,15% 15%,20% 20%,18% 18%,10% 10%,15% 15%,10% 10%,18% 18%}.lt-btn:after{bottom:-75%;background-image:radial-gradient(circle,#ff2d8f 20%,transparent 20%),radial-gradient(circle,#ff2d8f 20%,transparent 20%),radial-gradient(circle,transparent 10%,#ff2d8f 15%,transparent 20%),radial-gradient(circle,#ff2d8f 20%,transparent 20%),radial-gradient(circle,#ff2d8f 20%,transparent 20%),radial-gradient(circle,#ff2d8f 20%,transparent 20%),radial-gradient(circle,#ff2d8f 20%,transparent 20%);background-size:15% 15%,20% 20%,18% 18%,20% 20%,15% 15%,10% 10%,20% 20%}.lt-btn--animate:before{display:block;animation:lt-top-bubbles ease-in-out .75s forwards}.lt-btn--animate:after{display:block;animation:lt-bottom-bubbles ease-in-out .75s forwards}.lt-btn--danger{background:linear-gradient(135deg,#dc2626,#991b1b);box-shadow:0 4px 14px #991b1b61}.lt-btn--danger:hover:not(:disabled){background:linear-gradient(135deg,#b91c1c,#7f1d1d);box-shadow:0 6px 18px #991b1b80}.lt-btn--danger:active:not(:disabled){background:linear-gradient(135deg,#7f1d1d 0% 100%)}.lt-btn--success{background:linear-gradient(135deg,#15803d,#166534);box-shadow:0 4px 12px #15803d59}.lt-btn--success:hover:not(:disabled){background:linear-gradient(135deg,#166534,#14532d);box-shadow:0 6px 16px #15803d73}.lt-btn--error{background:linear-gradient(135deg,#b91c1c,#7f1d1d);border-color:#ef44448c;box-shadow:0 4px 14px #991b1b61}.lt-btn--cancel,.lt-btn--secondary{flex:0 0 auto;background:#334155b8;border-color:#94a3b86b;box-shadow:none;color:#f8fafc;white-space:nowrap}.lt-btn--cancel:hover:not(:disabled),.lt-btn--secondary:hover:not(:disabled){background:#475569d9;box-shadow:none}.lt-btn--cancel:active:not(:disabled),.lt-btn--secondary:active:not(:disabled){background:#334155f2;box-shadow:none}.lt-btn--sm{flex:0 0 auto;min-height:30px;padding:5px 12px;font-size:12px;border-radius:6px}.lt-icon-btn{display:inline-flex;align-items:center;justify-content:center;min-width:24px;height:24px;margin:0;padding:0 6px;appearance:none;border:1px solid rgba(148,163,184,.24);border-radius:6px;background:#1e293be0;color:#cbd5e1;font-family:inherit;font-size:12px;font-weight:600;line-height:1;cursor:pointer;-webkit-user-select:none;user-select:none;transition:background-color .16s ease,border-color .16s ease,color .16s ease}.lt-icon-btn:hover:not(:disabled){background:#475569d9;border-color:#94a3b86b;color:#f8fafc}.lt-icon-btn:disabled{opacity:.45;cursor:not-allowed}.lt-icon-btn:focus-visible{outline:2px solid #f8fafc;outline-offset:2px}';
   const DEFAULT_MAX_LOG_ITEMS = 200;
   const ROOT_DATA_ATTR = "data-led-torrent-root";
   const FLUSH_INTERVAL_MS = 50;
@@ -1038,6 +1276,23 @@ async abandonTorrents(claimIds, ui, options) {
   const ANIMATION_DURATION_MS = 750;
   const ANIMATE_CLASS = "lt-btn--animate";
   const BUSY_STATUSES = new Set(["loading", "running", "cancelling"]);
+  const SPEED_MODE_OPTIONS = [
+    { mode: "safe", label: "稳健", title: "2 并发 · 拟人慢速（约 60 次/分，适合风控较严站点）" },
+    { mode: "balanced", label: "均衡", title: "3 并发 · 拟人节奏 + 自动降速（约 135 次/分，推荐）" },
+    { mode: "fast", label: "极速", title: "5 并发 · 快速拟人 + 自动降速（约 240 次/分）" }
+  ];
+  function formatEta(seconds) {
+    const safeSeconds = Math.max(1, Math.ceil(seconds));
+    if (safeSeconds < 60) {
+      return `约 ${safeSeconds}秒`;
+    }
+    const minutes = Math.floor(safeSeconds / 60);
+    const remainder = safeSeconds % 60;
+    if (remainder === 0) {
+      return `约 ${minutes}分钟`;
+    }
+    return `约 ${minutes}分${remainder}秒`;
+  }
   class UIManager {
     elements;
     maxLogItems;
@@ -1048,6 +1303,9 @@ async abandonTorrents(claimIds, ui, options) {
     destroyed = false;
     cancelHandler = null;
     pendingConfirmResolve = null;
+    speedMode = "balanced";
+    speedModeChangeHandler = null;
+    speedButtonHandlers;
     onCollapseClick = () => {
       this.setCollapsed(!this.collapsed);
     };
@@ -1075,12 +1333,21 @@ async abandonTorrents(claimIds, ui, options) {
     constructor(elements, maxLogItems = DEFAULT_MAX_LOG_ITEMS) {
       this.elements = elements;
       this.maxLogItems = Math.max(1, Math.floor(maxLogItems));
+      this.speedButtonHandlers = {
+        safe: () => this.selectSpeedMode("safe"),
+        balanced: () => this.selectSpeedMode("balanced"),
+        fast: () => this.selectSpeedMode("fast")
+      };
       this.elements.collapseButton.addEventListener("click", this.onCollapseClick);
       this.elements.clearButton.addEventListener("click", this.onClearClick);
       this.elements.cancelButton.addEventListener("click", this.onCancelClick);
       this.elements.confirmOkButton.addEventListener("click", this.onConfirmOkClick);
       this.elements.confirmCancelButton.addEventListener("click", this.onConfirmCancelClick);
       this.elements.confirmContainer.addEventListener("keydown", this.onConfirmKeyDown);
+      for (const option of SPEED_MODE_OPTIONS) {
+        this.elements.speedButtons[option.mode].addEventListener("click", this.speedButtonHandlers[option.mode]);
+      }
+      this.applySpeedModeUI();
     }
 setTitle(title) {
       this.elements.titleEl.textContent = title;
@@ -1094,6 +1361,9 @@ setStatus(status, buttonText) {
       button.disabled = isBusy;
       button.classList.toggle("lt-btn--success", status === "success");
       button.classList.toggle("lt-btn--error", status === "error");
+      for (const option of SPEED_MODE_OPTIONS) {
+        this.elements.speedButtons[option.mode].disabled = isBusy;
+      }
       if (buttonText !== void 0) {
         this.updateButton(buttonText);
       }
@@ -1101,12 +1371,14 @@ setStatus(status, buttonText) {
 updateButton(text) {
       this.elements.button.textContent = text;
     }
-updateProgress(current, total, label) {
+updateProgress(current, total, label, etaSeconds) {
       const safeTotal = Number.isFinite(total) ? Math.max(0, Math.floor(total)) : 0;
       const rawCurrent = Number.isFinite(current) ? Math.max(0, Math.floor(current)) : 0;
       const safeCurrent = safeTotal > 0 ? Math.min(rawCurrent, safeTotal) : rawCurrent;
       const percent = safeTotal > 0 ? Math.round(safeCurrent / safeTotal * 100) : 0;
-      const formatted = `${safeCurrent} / ${safeTotal} (${percent}%)`;
+      const baseText = `${safeCurrent} / ${safeTotal} (${percent}%)`;
+      const showEta = etaSeconds != null && Number.isFinite(etaSeconds) && etaSeconds > 0 && safeCurrent < safeTotal;
+      const formatted = showEta ? `${baseText} · ${formatEta(etaSeconds)}` : baseText;
       const { progressContainer, progressBar, progressFill, progressLabel, progressText } = this.elements;
       progressContainer.hidden = false;
       progressText.textContent = formatted;
@@ -1174,6 +1446,16 @@ setOnCancel(handler) {
       this.elements.cancelButton.hidden = handler === null;
       this.elements.cancelButton.disabled = false;
     }
+getSpeedMode() {
+      return this.speedMode;
+    }
+setSpeedMode(mode) {
+      this.speedMode = mode;
+      this.applySpeedModeUI();
+    }
+onSpeedModeChange(handler) {
+      this.speedModeChangeHandler = handler;
+    }
 requestConfirm(options) {
       if (this.destroyed) {
         return Promise.resolve(false);
@@ -1217,6 +1499,7 @@ destroy() {
       this.messageQueue = [];
       this.resolvePendingConfirm(false);
       this.cancelHandler = null;
+      this.speedModeChangeHandler = null;
       ButtonAnimator.cancel(this.elements.button);
       ButtonAnimator.cancel(this.elements.cancelButton);
       this.elements.collapseButton.removeEventListener("click", this.onCollapseClick);
@@ -1225,6 +1508,9 @@ destroy() {
       this.elements.confirmOkButton.removeEventListener("click", this.onConfirmOkClick);
       this.elements.confirmCancelButton.removeEventListener("click", this.onConfirmCancelClick);
       this.elements.confirmContainer.removeEventListener("keydown", this.onConfirmKeyDown);
+      for (const option of SPEED_MODE_OPTIONS) {
+        this.elements.speedButtons[option.mode].removeEventListener("click", this.speedButtonHandlers[option.mode]);
+      }
       this.elements.host.remove();
     }
     flushMessages() {
@@ -1279,6 +1565,25 @@ destroy() {
       collapseButton.setAttribute("aria-label", collapsed ? "展开面板" : "折叠面板");
       collapseButton.title = collapsed ? "展开面板" : "折叠面板";
       collapseButton.textContent = collapsed ? "+" : "−";
+    }
+    selectSpeedMode(mode) {
+      if (this.destroyed || this.elements.speedButtons[mode].disabled) {
+        return;
+      }
+      if (this.speedMode === mode) {
+        return;
+      }
+      this.speedMode = mode;
+      this.applySpeedModeUI();
+      this.speedModeChangeHandler?.(mode);
+    }
+    applySpeedModeUI() {
+      for (const option of SPEED_MODE_OPTIONS) {
+        const btn = this.elements.speedButtons[option.mode];
+        const active = option.mode === this.speedMode;
+        btn.setAttribute("aria-checked", String(active));
+        btn.classList.toggle("lt-speed-btn--active", active);
+      }
     }
     resolvePendingConfirm(confirmed) {
       const resolve = this.pendingConfirmResolve;
@@ -1347,6 +1652,30 @@ static createPanel() {
       cancelButton.hidden = true;
       actions.appendChild(button);
       actions.appendChild(cancelButton);
+      const speedControl = document.createElement("div");
+      speedControl.className = "lt-speed-control";
+      const speedLabel = document.createElement("span");
+      speedLabel.className = "lt-speed-label";
+      speedLabel.textContent = "节奏";
+      const speedGroup = document.createElement("div");
+      speedGroup.className = "lt-speed-group";
+      speedGroup.setAttribute("role", "radiogroup");
+      speedGroup.setAttribute("aria-label", "并发节奏档位");
+      const speedButtons = {};
+      for (const option of SPEED_MODE_OPTIONS) {
+        const speedBtn = document.createElement("button");
+        speedBtn.type = "button";
+        speedBtn.className = option.mode === "balanced" ? "lt-speed-btn lt-speed-btn--active" : "lt-speed-btn";
+        speedBtn.setAttribute("role", "radio");
+        speedBtn.setAttribute("aria-checked", String(option.mode === "balanced"));
+        speedBtn.dataset.speed = option.mode;
+        speedBtn.title = option.title;
+        speedBtn.textContent = option.label;
+        speedButtons[option.mode] = speedBtn;
+        speedGroup.appendChild(speedBtn);
+      }
+      speedControl.appendChild(speedLabel);
+      speedControl.appendChild(speedGroup);
       const progressContainer = document.createElement("div");
       progressContainer.className = "lt-progress";
       progressContainer.hidden = true;
@@ -1420,6 +1749,7 @@ static createPanel() {
       logSection.appendChild(logNotice);
       logSection.appendChild(messageList);
       body.appendChild(actions);
+      body.appendChild(speedControl);
       body.appendChild(progressContainer);
       body.appendChild(confirmContainer);
       body.appendChild(statsList);
@@ -1438,6 +1768,8 @@ static createPanel() {
         clearButton,
         button,
         cancelButton,
+        speedGroup,
+        speedButtons,
         progressContainer,
         progressBar,
         progressFill,
@@ -1576,6 +1908,32 @@ static cancel(element) {
     return "";
   }
   const ROOT_SELECTOR = '[data-led-torrent-root="true"]';
+  const SPEED_STORAGE_PREFIX = "led-torrent:speed-mode:";
+  function isSpeedMode(value) {
+    return value === "safe" || value === "balanced" || value === "fast";
+  }
+  function getSpeedStorageKey(action) {
+    return `${SPEED_STORAGE_PREFIX}${action === "abandon" ? "abandon" : "claim"}`;
+  }
+  function loadSavedSpeedMode(action) {
+    const fallback = action === "abandon" ? DEFAULTS.ABANDON_SPEED_MODE : DEFAULTS.DEFAULT_SPEED_MODE;
+    try {
+      const saved = globalThis.localStorage?.getItem(getSpeedStorageKey(action)) ?? null;
+      return isSpeedMode(saved) ? saved : fallback;
+    } catch {
+      return fallback;
+    }
+  }
+  function saveSpeedMode(action, mode) {
+    try {
+      globalThis.localStorage?.setItem(getSpeedStorageKey(action), mode);
+    } catch {
+    }
+  }
+  function formatProfileHint(mode) {
+    const profile = SPEED_PROFILES[mode];
+    return `${profile.label}节奏（${profile.maxConcurrency} 并发 · 拟人防风控）`;
+  }
   function getClaimAdapter(action) {
     switch (action) {
       case "claimPter":
@@ -1650,9 +2008,12 @@ static cancel(element) {
       ui.setStatus("idle", route.buttonText);
       return;
     }
+    const speedMode = ui.getSpeedMode();
     attachCancelHandler(ui, controller);
     ui.setStatus("running", "正在批量弃种...");
-    const summary = await commonAdapter.abandonTorrents(abandonClaimIds, ui, { signal });
+    ui.addMessage(`开始批量弃种：${formatProfileHint(speedMode)}`, "info");
+    ui.flush();
+    const summary = await commonAdapter.abandonTorrents(abandonClaimIds, ui, { signal, speedMode });
     if (summary.aborted) {
       ui.addMessage(`已取消弃种（已完成 ${summary.completed} / ${summary.total}）`, "warning");
       ui.flush();
@@ -1685,8 +2046,11 @@ static cancel(element) {
       ui.setStatus("success", "无待认领种子");
       return;
     }
+    const speedMode = ui.getSpeedMode();
     ui.setStatus("running", "正在批量认领...");
-    const summary = await adapter.handleLedTorrent(loadResult.claimableIds, ui, { signal });
+    ui.addMessage(`开始批量认领：${formatProfileHint(speedMode)}`, "info");
+    ui.flush();
+    const summary = await adapter.handleLedTorrent(loadResult.claimableIds, ui, { signal, speedMode });
     if (summary.aborted) {
       ui.addMessage(`已取消认领（已完成 ${summary.completed} / ${summary.total}）`, "warning");
       ui.flush();
@@ -1709,6 +2073,10 @@ static cancel(element) {
     const ui = new UIManager(elements);
     const button = ui.getButton();
     ui.setTitle(route.name);
+    ui.setSpeedMode(loadSavedSpeedMode(route.action));
+    ui.onSpeedModeChange((mode) => {
+      saveSpeedMode(route.action, mode);
+    });
     ui.setStatus("idle", route.buttonText);
     if (route.danger) {
       button.classList.add("lt-btn--danger");

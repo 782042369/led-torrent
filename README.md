@@ -6,7 +6,7 @@
 
 - **一键领种 / 安全弃种**：自动分页扫描做种列表与认领记录，使用 `Set` 去重并批量执行领种或弃种操作。
 - **Shadow DOM 样式隔离**：面板挂载于开放模式 Shadow DOM（`data-led-torrent-root="true"`），配合 `:host { all: initial }` 与高对比度深色磨砂主题，彻底隔离宿主站点样式污染，提供实时进度条、状态点、统计摘要徽章与可折叠/可清空的节流日志列表。
-- **并发与限速控制**：内置 `ConcurrentPool`（O(1) 头指针队列）、`RateLimiter`（基于 `performance.now()` 单调时钟预约槽位）与 `BatchTaskExecutor`（默认 5 并发 / 35 req/min），避免瞬时请求过载。
+- **拟人并发与自适应防风控**：内置 `ConcurrentPool`（O(1) 头指针队列）、`RateLimiter`（`performance.now()` 单调时钟 + 三角分布随机抖动 + 周期性自然停顿）与 `BatchTaskExecutor`（AIMD 遇 429/403/503/超时或连续失败自动冷却降速、连续成功后渐进恢复）。面板提供**稳健（2 并发）/ 均衡（3 并发，默认）/ 极速（5 并发）**三档节奏一键切换并自动记住（弃种默认「稳健」），进度条同步显示预计剩余时间（ETA）。
 - **可取消任务（AbortController）**：扫描分页、限流等待与 HTTP 请求全链路透传 `AbortSignal`，运行中可随时点击「停止」中止任务并清理定时器。
 - **面板内二次确认与失败中止保护**：弃种流程采用面板内确认卡片（`role="alertdialog"`，危险操作默认聚焦「取消」，支持 `Esc` 关闭）进行**双重确认**；若扫描做种列表时任意一页请求异常，立即中止弃种，严防误弃正在做种的种子。
 - **安全与可靠请求**：统一校验 `response.ok`、同源 URL 校验（`assertSameOriginUrl`）、显式 `responseType` 解析、类型化错误（`HttpError` / `TimeoutError` / `ParseError`）以及仅针对幂等 GET 的有限次指数退避重试。

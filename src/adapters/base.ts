@@ -6,9 +6,10 @@
  * @Description: 站点适配器基类与公共契约 - 统一分页加载与并发限流批量执行
  */
 
+import type { SpeedMode } from '@/core'
 import type { IUIManager } from '@/ui'
 
-import { BatchTaskExecutor, DEFAULTS, getErrorMessage, isAbortError } from '@/core'
+import { BatchTaskExecutor, DEFAULTS, getErrorMessage, isAbortError, SPEED_PROFILES } from '@/core'
 
 /**
  * 分页加载选项
@@ -35,6 +36,8 @@ export interface BatchExecutionOptions {
   signal?: AbortSignal
   maxConcurrency?: number
   requestsPerMinute?: number
+  speedMode?: SpeedMode
+  adaptive?: boolean
 }
 
 /**
@@ -183,16 +186,46 @@ export abstract class BaseSiteAdapter implements ISiteAdapter {
       }
     }
 
-    const executor = new BatchTaskExecutor(
-      options?.maxConcurrency ?? DEFAULTS.MAX_CONCURRENCY,
-      options?.requestsPerMinute ?? DEFAULTS.REQUESTS_PER_MINUTE,
-    )
+    const hasCustomLimits = options?.speedMode === undefined
+      && (options?.maxConcurrency !== undefined || options?.requestsPerMinute !== undefined)
+    const executor = hasCustomLimits
+      ? new BatchTaskExecutor(
+          options?.maxConcurrency ?? DEFAULTS.MAX_CONCURRENCY,
+          options?.requestsPerMinute ?? DEFAULTS.REQUESTS_PER_MINUTE,
+          undefined,
+          options?.adaptive ?? false,
+        )
+      : BatchTaskExecutor.fromProfile(
+          SPEED_PROFILES[options?.speedMode ?? DEFAULTS.DEFAULT_SPEED_MODE],
+          { adaptive: options?.adaptive ?? true },
+        )
 
+    const startedAt = performance.now()
     const tasks = ids.map(id => () => executeOne(id, signal))
     const batchResult = await executor.executeAll(tasks, {
       signal,
       onProgress: (current, total) => {
-        ui.updateProgress(current, total)
+        let etaSeconds: number | undefined
+        if (current >= 3 && current < total) {
+          const elapsedSec = (performance.now() - startedAt) / 1000
+          if (elapsedSec > 0) {
+            etaSeconds = (elapsedSec / current) * (total - current)
+          }
+        }
+        ui.updateProgress(current, total, undefined, etaSeconds)
+      },
+      onThrottle: ({ reason, cooldownMs, multiplier }) => {
+        const seconds = Math.max(1, Math.round(cooldownMs / 1000))
+        ui.addMessage(
+          `检测到 ${reason}，已自动降速（×${multiplier}）并冷却 ${seconds} 秒`,
+          'warning',
+        )
+        ui.flush()
+      },
+      onRecover: ({ multiplier }) => {
+        const suffix = multiplier <= 1 ? '已恢复至目标节奏' : `当前倍率 ×${multiplier}`
+        ui.addMessage(`站点响应恢复正常，${suffix}`, 'info')
+        ui.flush()
       },
     })
 
