@@ -1,0 +1,88 @@
+/*
+ * @Author: yanghongxuan
+ * @Date: 2026-12-20 00:00:00
+ * @LastEditors: yanghongxuan
+ * @LastEditTime: 2026-12-20 00:00:00
+ * @Description: 核心错误类型与错误处理工具
+ */
+
+/**
+ * HTTP 非 2xx 状态错误
+ */
+export class HttpError extends Error {
+  readonly status: number
+  readonly statusText: string
+  readonly url: string
+  readonly bodyPreview?: string
+
+  constructor(
+    status: number,
+    statusText: string,
+    url: string,
+    bodyPreview?: string,
+  ) {
+    const statusLabel = statusText ? `${status} ${statusText}` : `${status}`
+    super(`HTTP ${statusLabel} (${url})`)
+    this.name = 'HttpError'
+    this.status = status
+    this.statusText = statusText
+    this.url = url
+    this.bodyPreview = bodyPreview
+  }
+}
+
+/**
+ * 请求超时错误
+ */
+export class TimeoutError extends Error {
+  readonly url: string
+  readonly timeoutMs: number
+
+  constructor(url: string, timeoutMs: number) {
+    super(`Request timeout after ${timeoutMs}ms (${url})`)
+    this.name = 'TimeoutError'
+    this.url = url
+    this.timeoutMs = timeoutMs
+  }
+}
+
+/**
+ * 响应体解析错误（如空响应体或非法 JSON）
+ */
+export class ParseError extends Error {
+  readonly url: string
+  override readonly cause?: unknown
+
+  constructor(url: string, cause?: unknown, message?: string) {
+    super(message ?? `Failed to parse response (${url})`)
+    this.name = 'ParseError'
+    this.url = url
+    this.cause = cause
+  }
+}
+
+/**
+ * 判断错误是否为中止错误（AbortError）
+ */
+export function isAbortError(error: unknown): boolean {
+  if (error instanceof Error) {
+    return error.name === 'AbortError'
+  }
+  if (typeof DOMException !== 'undefined' && error instanceof DOMException) {
+    return error.name === 'AbortError'
+  }
+  return false
+}
+
+/**
+ * 安全地从未知异常中提取可读消息
+ */
+export function getErrorMessage(error: unknown, fallback = '未知错误'): string {
+  if (error instanceof Error && error.message.trim().length > 0) {
+    return error.message
+  }
+  if (typeof error === 'string' && error.trim().length > 0) {
+    return error
+  }
+  return fallback
+}

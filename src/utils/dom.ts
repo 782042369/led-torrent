@@ -2,20 +2,23 @@
  * @Author: yanghongxuan
  * @Date: 2023-11-01 15:56:38
  * @LastEditors: yanghongxuan
- * @LastEditTime: 2026-01-14 23:45:00
+ * @LastEditTime: 2026-12-20 00:00:00
  * @Description: DOM 工具函数 - 纯函数，无状态
  */
 
+export { hasNextPageLink } from './url'
+
 /**
- * 检查是否有下一页
- *
- * @param doc - DOM 文档对象
- * @param nextPageLinkSelector - 下一页链接选择器
- * @returns 是否存在下一页
+ * 检查是否有下一页（捕获非法选择器异常避免崩溃）
  */
 export function checkForNextPage(
   doc: Document,
   nextPageLinkSelector: string,
 ): boolean {
-  return Boolean(doc.querySelector(nextPageLinkSelector))
+  try {
+    return Boolean(doc.querySelector(nextPageLinkSelector))
+  }
+  catch {
+    return false
+  }
 }

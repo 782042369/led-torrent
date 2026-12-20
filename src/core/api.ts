@@ -2,142 +2,204 @@
  * @Author: yanghongxuan
  * @Date: 2023-11-01 12:15:00
  * @LastEditors: yanghongxuan
- * @LastEditTime: 2026-01-14 23:58:00
- * @Description: API 接口定义 - 包含各个PT站点的API接口
+ * @LastEditTime: 2026-12-20 00:00:00
+ * @Description: API 接口定义 - 包含各个 PT 站点的强类型请求接口
  */
 
-import type { LedTorrentDetails } from './types'
+import type { LedTorrentDetails, PterClaimResult } from './types'
 
 import { API_PATHS } from './constants'
-import request from './request'
+import request, { assertSameOriginUrl } from './request'
+
+const AJAX_HEADERS = {
+  'X-Requested-With': 'XMLHttpRequest',
+} as const
+
+function parsePterClaimResponse(rawText: string): PterClaimResult {
+  const trimmed = rawText.trim()
+  if (!trimmed) {
+    return { ok: true, message: '领取成功' }
+  }
+
+  try {
+    const parsed: unknown = JSON.parse(trimmed)
+    if (typeof parsed === 'boolean') {
+      return { ok: parsed, message: parsed ? '领取成功' : '领取失败' }
+    }
+    if (typeof parsed === 'object' && parsed !== null) {
+      const record = parsed as Record<string, unknown>
+      if ('ret' in record) {
+        const ok = Number(record.ret) === 0
+        const msg = typeof record.msg === 'string' && record.msg.trim()
+          ? record.msg.trim()
+          : (ok ? '领取成功' : '领取失败')
+        return { ok, message: msg }
+      }
+      if (typeof record.success === 'boolean') {
+        const msg = typeof record.msg === 'string' && record.msg.trim()
+          ? record.msg.trim()
+          : typeof record.message === 'string' && record.message.trim()
+            ? record.message.trim()
+            : (record.success ? '领取成功' : '领取失败')
+        return { ok: record.success, message: msg }
+      }
+      if (typeof record.msg === 'string' && record.msg.trim()) {
+        return { ok: true, message: record.msg.trim() }
+      }
+      return { ok: true, message: '领取成功' }
+    }
+    if (typeof parsed === 'string') {
+      return { ok: parsed.length > 0, message: parsed || '领取失败' }
+    }
+    if (typeof parsed === 'number') {
+      const ok = parsed !== 0
+      return { ok, message: ok ? '领取成功' : '领取失败' }
+    }
+  }
+  catch {
+    // 非 JSON 文本响应按普通文本处理
+  }
+
+  const lower = trimmed.toLowerCase()
+  if (lower === 'false' || lower === '0') {
+    return { ok: false, message: '领取失败' }
+  }
+  return { ok: true, message: trimmed.slice(0, 120) }
+}
 
 /**
- * 执行认领或弃种操作（通用站点 - Nexus PHP）
- *
- * @param id - 种子ID
- * @param type - 操作类型，'addClaim'为认领，'removeClaim'为弃种
- * @returns 请求的响应数据，包含认领结果详情
+ * 认领种子（通用站点 - Nexus PHP）
  */
-export function getNPHPLedTorrent(
-  id: string,
-  type: 'removeClaim' | 'addClaim',
-) {
+export function addNPHPClaim(
+  torrentId: string,
+  signal?: AbortSignal,
+): Promise<LedTorrentDetails> {
   const body = new FormData()
-  if (type === 'addClaim') {
-    body.append('action', 'addClaim')
-    body.append('params[torrent_id]', `${id}`)
-  }
-  else {
-    body.append('action', 'removeClaim')
-    body.append('params[id]', `${id}`)
-  }
+  body.append('action', 'addClaim')
+  body.append('params[torrent_id]', torrentId)
   return request<LedTorrentDetails>(API_PATHS.AJAX, {
     method: 'POST',
+    headers: AJAX_HEADERS,
     body,
+    responseType: 'json',
+    signal,
   })
 }
 
 /**
- * 获取用户种子详情（通用站点 - Nexus PHP）
- *
- * @param params - 请求参数对象
- * @param params.page - 页码
- * @param params.userid - 用户ID
- * @param params.type - 类型，固定为'seeding'
- * @returns 返回用户种子详情的字符串响应（HTML）
+ * 放弃认领（通用站点 - Nexus PHP）
  */
-export async function getNPHPUsertorrentlistajax(
+export function removeNPHPClaim(
+  claimId: string,
+  signal?: AbortSignal,
+): Promise<LedTorrentDetails> {
+  const body = new FormData()
+  body.append('action', 'removeClaim')
+  body.append('params[id]', claimId)
+  return request<LedTorrentDetails>(API_PATHS.AJAX, {
+    method: 'POST',
+    headers: AJAX_HEADERS,
+    body,
+    responseType: 'json',
+    signal,
+  })
+}
+
+/**
+ * 获取用户种子详情 HTML（通用站点 - Nexus PHP）
+ */
+export function getNPHPUsertorrentlistajax(
   params: {
     page: number
     userid: string
     type: 'seeding'
   },
-) {
-  return request<string>(
-    API_PATHS.USER_TORRENT_LIST_AJAX,
-    {
-      method: 'GET',
-      params,
-    },
-  )
+  signal?: AbortSignal,
+): Promise<string> {
+  return request<string>(API_PATHS.USER_TORRENT_LIST_AJAX, {
+    method: 'GET',
+    headers: AJAX_HEADERS,
+    params,
+    responseType: 'text',
+    signal,
+  })
 }
 
 /**
- * 获取用户领取过的种子详情（通用站点 - Nexus PHP）
- *
- * @param params - 请求参数对象
- * @param params.page - 页码
- * @param params.uid - 用户ID
- * @returns 返回用户领取过的种子详情的字符串响应（HTML）
+ * 获取用户领取历史 HTML（通用站点 - Nexus PHP）
  */
-export async function getNPHPUsertorrentHistory(
+export function getNPHPUsertorrentHistory(
   params: {
     page: number
     uid: string
   },
-) {
+  signal?: AbortSignal,
+): Promise<string> {
   return request<string>(API_PATHS.CLAIM_HISTORY, {
     method: 'GET',
     params,
+    responseType: 'text',
+    signal,
   })
 }
 
 /**
- * 获取猫站（pterclub.com）用户种子列表
- *
- * @param params - 请求参数对象
- * @param params.page - 页码
- * @param params.userid - 用户ID
- * @param params.type - 类型，固定为'seeding'
- * @returns 返回猫站用户种子列表的字符串响应（HTML）
+ * 获取猫站（pterclub.net / pterclub.com）用户做种列表 HTML
  */
-export async function getNPHPPterUsertorrentlistajax(
+export function getNPHPPterUsertorrentlistajax(
   params: {
     page: number
     userid: string
     type: 'seeding'
+    do_ajax?: 1
   },
-) {
-  return request<string>(
-    API_PATHS.PTER_USER_TORRENT_LIST,
-    {
-      method: 'GET',
-      params,
+  signal?: AbortSignal,
+): Promise<string> {
+  return request<string>(API_PATHS.PTER_USER_TORRENT_LIST, {
+    method: 'GET',
+    headers: AJAX_HEADERS,
+    params: {
+      ...params,
+      do_ajax: params.do_ajax ?? 1,
     },
-  )
-}
-
-/**
- * 猫站（pterclub.com）领取种子
- *
- * @param id - 种子ID
- * @returns 返回领取操作的结果布尔值
- */
-export function getNPHPPterLedTorrent(
-  id: string,
-) {
-  const body = new FormData()
-
-  return request<boolean>(id, {
-    method: 'POST',
-    body,
+    responseType: 'text',
+    signal,
   })
 }
 
 /**
- * 春天站（springsunday.net）认领种子
- *
- * @param id - 种子ID
- * @returns 返回认领操作的结果详情
+ * 猫站（pterclub.net / pterclub.com）领取种子
+ * 先校验同源路径，兼容 JSON boolean / { ret, msg } / 普通文本或空 200 响应
  */
-export function getSSDLedTorrent(
-  id: string,
-) {
+export async function claimPterTorrent(
+  claimUrl: string,
+  signal?: AbortSignal,
+): Promise<PterClaimResult> {
+  const safeUrl = assertSameOriginUrl(claimUrl)
+  const rawText = await request<string>(safeUrl, {
+    method: 'POST',
+    headers: AJAX_HEADERS,
+    responseType: 'text',
+    signal,
+  })
+  return parsePterClaimResponse(rawText)
+}
+
+/**
+ * 春天站（springsunday.net）认领种子
+ */
+export function claimSSDTorrent(
+  torrentId: string,
+  signal?: AbortSignal,
+): Promise<LedTorrentDetails> {
   const body = new FormData()
   body.append('action', 'add')
-  body.append('id', `${id}`)
+  body.append('id', torrentId)
   return request<LedTorrentDetails>(API_PATHS.SSD_ADOPT, {
     method: 'POST',
+    headers: AJAX_HEADERS,
     body,
+    responseType: 'json',
+    signal,
   })
 }

@@ -2,183 +2,342 @@
  * @Author: yanghongxuan
  * @Date: 2026-01-14 23:00:00
  * @LastEditors: yanghongxuan
- * @LastEditTime: 2026-01-14 23:45:00
- * @Description: 并发控制和速率限制器 - 防止把 PT 站点搞炸了
+ * @LastEditTime: 2026-12-20 00:00:00
+ * @Description: 并发控制池、单调时钟速率限制器与批量任务执行器
  */
+
+import type { BatchTaskOptions, BatchTaskResult } from './types'
+
+import { DEFAULTS } from './constants'
+
+const QUEUE_COMPACT_THRESHOLD = 64
+
+function createAbortError(reason?: unknown): DOMException {
+  if (typeof DOMException !== 'undefined' && reason instanceof DOMException && reason.name === 'AbortError') {
+    return reason
+  }
+  const message = reason instanceof Error && reason.message
+    ? reason.message
+    : typeof reason === 'string' && reason
+      ? reason
+      : 'The operation was aborted.'
+  return new DOMException(message, 'AbortError')
+}
+
+interface PoolEntry {
+  cancelled: boolean
+  run: () => Promise<void>
+  cancel: (reason?: unknown) => void
+}
 
 /**
  * 并发控制池
- * 限制同时运行的任务数量，防止请求过多导致站点压力
+ * 使用头指针 O(1) 队列与事件驱动 idle 通知，支持按任务 signal 取消与 clear()
  */
 export class ConcurrentPool {
-  private maxConcurrency: number
+  private readonly maxConcurrency: number
   private runningCount = 0
-  private queue: Array<() => Promise<any>> = []
+  private pendingCount = 0
+  private queue: Array<PoolEntry | undefined> = []
+  private queueHead = 0
+  private idleResolvers: Array<() => void> = []
 
   constructor(maxConcurrency: number) {
+    if (!Number.isInteger(maxConcurrency) || maxConcurrency < 1) {
+      throw new RangeError(`maxConcurrency must be a finite integer >= 1, got ${maxConcurrency}`)
+    }
     this.maxConcurrency = maxConcurrency
   }
 
   /**
    * 添加任务到队列
-   *
-   * @param task - 要执行的异步任务
-   * @returns Promise<T> - 任务执行结果
    */
-  async add<T>(task: () => Promise<T>): Promise<T> {
-    return new Promise((resolve, reject) => {
-      this.queue.push(async () => {
-        try {
-          const result = await task()
-          resolve(result)
-        }
-        catch (error) {
-          reject(error)
-        }
-      })
+  add<T>(task: () => Promise<T>, signal?: AbortSignal): Promise<T> {
+    if (signal?.aborted) {
+      return Promise.reject(createAbortError(signal.reason))
+    }
 
+    return new Promise<T>((resolve, reject) => {
+      let settled = false
+      let onAbort: () => void = () => {}
+
+      const cleanupAbort = () => {
+        signal?.removeEventListener('abort', onAbort)
+      }
+
+      const entry: PoolEntry = {
+        cancelled: false,
+        run: async () => {
+          cleanupAbort()
+          if (entry.cancelled || settled) {
+            return
+          }
+          try {
+            const result = await task()
+            if (!settled) {
+              settled = true
+              resolve(result)
+            }
+          }
+          catch (error: unknown) {
+            if (!settled) {
+              settled = true
+              reject(error)
+            }
+          }
+        },
+        cancel: (reason?: unknown) => {
+          if (entry.cancelled || settled) {
+            return
+          }
+          entry.cancelled = true
+          settled = true
+          this.pendingCount--
+          cleanupAbort()
+          reject(createAbortError(reason))
+          this.notifyIfIdle()
+        },
+      }
+
+      onAbort = () => {
+        entry.cancel(signal?.reason)
+      }
+
+      signal?.addEventListener('abort', onAbort, { once: true })
+
+      this.queue.push(entry)
+      this.pendingCount++
       this.runNext()
     })
   }
 
   /**
-   * 执行下一个任务
+   * 取消所有仍在排队、尚未开始的任务
    */
-  private runNext() {
-    if (this.runningCount >= this.maxConcurrency || this.queue.length === 0)
-      return
-
-    this.runningCount++
-    const task = this.queue.shift()!
-
-    task()
-      .finally(() => {
-        this.runningCount--
-        this.runNext()
-      })
+  clear(reason?: unknown): void {
+    while (this.queueHead < this.queue.length) {
+      const entry = this.queue[this.queueHead]
+      this.queue[this.queueHead] = undefined
+      this.queueHead++
+      if (entry && !entry.cancelled) {
+        entry.cancel(reason)
+      }
+    }
+    this.queue = []
+    this.queueHead = 0
+    this.notifyIfIdle()
   }
 
   /**
-   * 等待所有任务完成
+   * 事件驱动等待所有运行中与排队中任务结束
    */
-  async waitAll() {
-    while (this.runningCount > 0 || this.queue.length > 0) {
-      await new Promise(resolve => setTimeout(resolve, 100))
+  waitAll(): Promise<void> {
+    if (this.runningCount === 0 && this.pendingCount === 0) {
+      return Promise.resolve()
+    }
+    return new Promise<void>((resolve) => {
+      this.idleResolvers.push(resolve)
+    })
+  }
+
+  private runNext(): void {
+    while (this.runningCount < this.maxConcurrency && this.queueHead < this.queue.length) {
+      const entry = this.queue[this.queueHead]
+      this.queue[this.queueHead] = undefined
+      this.queueHead++
+
+      this.compactQueueIfNeeded()
+
+      if (!entry || entry.cancelled) {
+        continue
+      }
+
+      this.pendingCount--
+      this.runningCount++
+
+      void entry.run().finally(() => {
+        this.runningCount--
+        this.runNext()
+        this.notifyIfIdle()
+      })
+    }
+  }
+
+  private compactQueueIfNeeded(): void {
+    if (this.queueHead > QUEUE_COMPACT_THRESHOLD && this.queueHead * 2 >= this.queue.length) {
+      this.queue = this.queue.slice(this.queueHead)
+      this.queueHead = 0
+    }
+  }
+
+  private notifyIfIdle(): void {
+    if (this.runningCount === 0 && this.pendingCount === 0 && this.idleResolvers.length > 0) {
+      const resolvers = this.idleResolvers
+      this.idleResolvers = []
+      for (const resolve of resolvers) {
+        resolve()
+      }
     }
   }
 }
 
 /**
  * 速率限制器
- * 控制单位时间内的请求次数，防止超过站点限制
+ * 使用 performance.now() 单调时钟，在 await 前同步预留时间槽，消除并发竞态
  */
 export class RateLimiter {
-  private minInterval: number
-  private lastRequestTime = 0
+  private readonly minInterval: number
+  private nextAvailableTime = 0
 
-  /**
-   * 创建速率限制器
-   *
-   * @param requestsPerMinute - 每分钟最多请求数
-   */
   constructor(requestsPerMinute: number) {
-    // 计算每个请求之间的最小间隔（毫秒）
-    this.minInterval = (60 * 1000) / requestsPerMinute
+    if (typeof requestsPerMinute !== 'number' || !Number.isFinite(requestsPerMinute) || requestsPerMinute <= 0) {
+      throw new RangeError(`requestsPerMinute must be a finite number > 0, got ${requestsPerMinute}`)
+    }
+    this.minInterval = 60_000 / requestsPerMinute
   }
 
   /**
-   * 等待直到可以发送下一个请求
+   * 等待直到获得发送槽位，支持 AbortSignal 立即中断并清理定时器
    */
-  async wait(): Promise<void> {
-    const now = Date.now()
-    const elapsed = now - this.lastRequestTime
-
-    if (elapsed < this.minInterval) {
-      const waitTime = this.minInterval - elapsed
-      await new Promise(resolve => setTimeout(resolve, waitTime))
+  async wait(signal?: AbortSignal): Promise<void> {
+    if (signal?.aborted) {
+      throw createAbortError(signal.reason)
     }
 
-    this.lastRequestTime = Date.now()
+    const now = performance.now()
+    const scheduled = Math.max(now, this.nextAvailableTime)
+    this.nextAvailableTime = scheduled + this.minInterval
+    const waitTime = scheduled - now
+
+    if (waitTime <= 0) {
+      return
+    }
+
+    await new Promise<void>((resolve, reject) => {
+      let timer: ReturnType<typeof setTimeout> | undefined
+      const onAbort = () => {
+        if (timer !== undefined) {
+          clearTimeout(timer)
+        }
+        reject(createAbortError(signal?.reason))
+      }
+
+      timer = setTimeout(() => {
+        signal?.removeEventListener('abort', onAbort)
+        resolve()
+      }, waitTime)
+
+      signal?.addEventListener('abort', onAbort, { once: true })
+    })
   }
 
   /**
-   * 重置速率限制器
+   * 重置速率限制器状态
    */
-  reset() {
-    this.lastRequestTime = 0
+  reset(): void {
+    this.nextAvailableTime = 0
   }
 }
 
 /**
  * 批量任务执行器
- * 结合并发控制和速率限制，智能执行批量任务
+ * 结合并发控制池与速率限制器，以 PromiseSettledResult 完整收集结果
  */
 export class BatchTaskExecutor {
-  private pool: ConcurrentPool
-  private limiter: RateLimiter
+  private readonly pool: ConcurrentPool
+  private readonly limiter: RateLimiter
 
   constructor(
-    maxConcurrency: number,
-    requestsPerMinute: number,
+    maxConcurrency: number = DEFAULTS.MAX_CONCURRENCY,
+    requestsPerMinute: number = DEFAULTS.REQUESTS_PER_MINUTE,
   ) {
     this.pool = new ConcurrentPool(maxConcurrency)
     this.limiter = new RateLimiter(requestsPerMinute)
   }
 
   /**
-   * 批量执行任务
-   *
-   * @param tasks - 任务数组
-   * @param onProgress - 进度回调 (current, total)
-   * @returns Promise<T[]> - 所有任务的执行结果
+   * 批量并发限流执行任务
+   * - 任一任务失败不会中断其他任务
+   * - 成功或失败均递增 completed 并触发 onProgress
+   * - signal 中止时跳过未开始任务并返回 aborted: true
    */
   async executeAll<T>(
     tasks: Array<() => Promise<T>>,
-    onProgress?: (current: number, total: number) => void,
-  ): Promise<T[]> {
-    const results: T[] = []
+    options: BatchTaskOptions = {},
+  ): Promise<BatchTaskResult<T>> {
+    const { signal, onProgress } = options
+    const total = tasks.length
+
+    if (total === 0) {
+      return {
+        results: [],
+        completed: 0,
+        total: 0,
+        aborted: Boolean(signal?.aborted),
+      }
+    }
+
+    const results: PromiseSettledResult<T>[] = Array.from({ length: total })
     let completed = 0
+    let aborted = Boolean(signal?.aborted)
 
-    // 将所有任务添加到并发池
+    const notifyProgress = () => {
+      if (!onProgress) {
+        return
+      }
+      try {
+        onProgress(completed, total)
+      }
+      catch {
+        // 避免进度回调异常影响结果收集
+      }
+    }
+
     const promises = tasks.map((task, index) =>
-      this.pool.add(async () => {
-        await this.limiter.wait()
-
-        const result = await task()
-        results[index] = result
-        completed++
-
-        if (onProgress) {
-          onProgress(completed, tasks.length)
-        }
-
-        return result
-      }),
+      this.pool
+        .add(async () => {
+          if (signal?.aborted) {
+            aborted = true
+            throw createAbortError(signal.reason)
+          }
+          await this.limiter.wait(signal)
+          if (signal?.aborted) {
+            aborted = true
+            throw createAbortError(signal.reason)
+          }
+          return task()
+        }, signal)
+        .then(
+          (value) => {
+            results[index] = { status: 'fulfilled', value }
+            completed++
+            notifyProgress()
+          },
+          (reason: unknown) => {
+            if (signal?.aborted) {
+              aborted = true
+            }
+            results[index] = { status: 'rejected', reason }
+            completed++
+            notifyProgress()
+          },
+        ),
     )
 
     await Promise.all(promises)
-    await this.pool.waitAll()
 
-    return results
+    return {
+      results,
+      completed,
+      total,
+      aborted,
+    }
   }
 
   /**
-   * 等待所有任务完成
+   * 等待当前池中所有任务完成
    */
-  async waitAll() {
+  async waitAll(): Promise<void> {
     await this.pool.waitAll()
   }
 }
-
-/**
- * 创建默认的任务执行器
- * 最多5个并发，每分钟35个请求
- */
-export function createDefaultExecutor(): BatchTaskExecutor {
-  return new BatchTaskExecutor(5, 35)
-}
-
-/**
- * 导出默认实例，方便直接使用
- */
-export const defaultExecutor = new BatchTaskExecutor(5, 35)
