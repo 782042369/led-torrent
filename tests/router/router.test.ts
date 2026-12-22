@@ -584,7 +584,8 @@ describe('router - initApp 端到端集成测试', () => {
 
       const claimFastBtn = claimUi.getHost().shadowRoot!.querySelector<HTMLButtonElement>('[data-speed="fast"]')!
       claimFastBtn.click()
-      expect(globalThis.localStorage.getItem('led-torrent:speed-mode:claim')).toBe('fast')
+      const saved = JSON.parse(globalThis.localStorage.getItem('led-torrent:settings:v1') ?? '{}') as Record<string, unknown>
+      expect(saved.claimSpeedMode).toBe('fast')
       claimUi.destroy()
 
       const claimUiReloaded = initApp('https://example.pt/userdetails.php?id=300')!
@@ -596,50 +597,123 @@ describe('router - initApp 端到端集成测试', () => {
       abandonUi.destroy()
     })
 
-    it('issue #5 回归：折叠与半透明状态通过 GM 存储跨站点与刷新长期记忆', () => {
+    it('issue #5 回归：统一设置通过 GM 存储跨站点、刷新及多标签页实时同步', () => {
       const gmStore = new Map<string, unknown>()
+      const listeners = new Map<string, (name: string, oldValue: unknown, newValue: unknown, remote: boolean) => void>()
       const g = globalThis as unknown as {
         GM_getValue?: <T>(key: string, fallback?: T) => T
         GM_setValue?: (key: string, value: unknown) => void
+        GM_addValueChangeListener?: (
+          key: string,
+          cb: (name: string, oldValue: unknown, newValue: unknown, remote: boolean) => void,
+        ) => string
+        GM_removeValueChangeListener?: (id: string) => void
+        GM_registerMenuCommand?: (caption: string, onClick: () => void) => void
       }
       g.GM_getValue = <T>(key: string, fallback?: T): T => (
         gmStore.has(key) ? gmStore.get(key) as T : fallback as T
       )
       g.GM_setValue = (key: string, value: unknown) => {
+        const oldVal = gmStore.get(key)
         gmStore.set(key, value)
+        listeners.get(key)?.(key, oldVal, value, true)
+      }
+      g.GM_addValueChangeListener = (key, cb) => {
+        listeners.set(key, cb)
+        return key
+      }
+      g.GM_removeValueChangeListener = (id) => {
+        listeners.delete(id)
+      }
+
+      let menuHandler: (() => void) | undefined
+      g.GM_registerMenuCommand = (_caption, onClick) => {
+        menuHandler = onClick
       }
 
       try {
-        // 在 A 站折叠面板并切换透明度至 35%（low）
+        // 在 A 站打开统一设置：调整透明度 30%、迷你尺寸、领种极速，并折叠面板
         const siteAUi = initApp('https://site-a.pt/userdetails.php?id=100')!
         const siteAShadow = siteAUi.getHost().shadowRoot!
-        const collapseBtn = siteAShadow.querySelector<HTMLButtonElement>('[aria-expanded]')!
-        const opacityBtn = siteAShadow.querySelector<HTMLButtonElement>('[data-action="opacity"]')!
-
-        collapseBtn.click()
-        opacityBtn.click() // solid -> medium
-        opacityBtn.click() // medium -> low
+        siteAShadow.querySelector<HTMLButtonElement>('[data-action="settings"]')!.click()
+        siteAShadow.querySelector<HTMLButtonElement>('[data-opacity-preset="30"]')!.click()
+        siteAShadow.querySelector<HTMLButtonElement>('[data-panel-size="mini"]')!.click()
+        siteAShadow.querySelector<HTMLButtonElement>('[data-claim-speed="fast"]')!.click()
+        siteAShadow.querySelector<HTMLButtonElement>('[data-action="collapse"]')!.click()
 
         expect(siteAUi.isCollapsed()).toBe(true)
-        expect(siteAUi.getOpacity()).toBe('low')
+        expect(siteAUi.getSettings()).toMatchObject({
+          collapsed: true,
+          opacity: 30,
+          panelSize: 'mini',
+          claimSpeedMode: 'fast',
+        })
         siteAUi.destroy()
 
         // 模拟刷新 A 站
         const siteAReloaded = initApp('https://site-a.pt/userdetails.php?id=100')!
         expect(siteAReloaded.isCollapsed()).toBe(true)
-        expect(siteAReloaded.getOpacity()).toBe('low')
+        expect(siteAReloaded.getSettings().opacity).toBe(30)
+        expect(siteAReloaded.getSettings().panelSize).toBe('mini')
+        expect(siteAReloaded.getSpeedMode()).toBe('fast')
         siteAReloaded.destroy()
 
         // 模拟切换到 B 站（pterclub.net）
         const siteBUi = initApp('https://pterclub.net/userdetails.php?id=200')!
         expect(siteBUi.isCollapsed()).toBe(true)
-        expect(siteBUi.getOpacity()).toBe('low')
+        expect(siteBUi.getSettings().opacity).toBe(30)
+        expect(siteBUi.getSettings().panelSize).toBe('mini')
+        expect(siteBUi.getSpeedMode()).toBe('fast')
+
+        // 模拟其他标签页修改统一设置，当前标签页应实时同步
+        g.GM_setValue('led-torrent:settings:v1', {
+          collapsed: false,
+          opacity: 60,
+          hoverRestoreOpacity: true,
+          panelSize: 'normal',
+          claimSpeedMode: 'safe',
+          abandonSpeedMode: 'safe',
+        })
+        expect(siteBUi.isCollapsed()).toBe(false)
+        expect(siteBUi.getSettings().opacity).toBe(60)
+        expect(siteBUi.getSettings().panelSize).toBe('normal')
+        expect(siteBUi.getSpeedMode()).toBe('safe')
+
+        // 验证油猴菜单回调可打开统一设置
+        if (menuHandler) {
+          menuHandler()
+          expect(siteBUi.getHost().shadowRoot!.querySelector<HTMLElement>('.lt-settings')!.hidden).toBe(false)
+        }
+
         siteBUi.destroy()
       }
       finally {
         delete g.GM_getValue
         delete g.GM_setValue
+        delete g.GM_addValueChangeListener
+        delete g.GM_removeValueChangeListener
+        delete g.GM_registerMenuCommand
       }
+    })
+
+    it('从旧版独立配置键平滑迁移到统一设置', () => {
+      globalThis.localStorage.setItem('led-torrent:panel-collapsed', 'true')
+      globalThis.localStorage.setItem('led-torrent:panel-opacity', 'low')
+      globalThis.localStorage.setItem('led-torrent:speed-mode:claim', 'fast')
+      globalThis.localStorage.setItem('led-torrent:speed-mode:abandon', 'balanced')
+
+      const ui = initApp('https://example.pt/userdetails.php?id=300')!
+      expect(ui.getSettings()).toEqual({
+        collapsed: true,
+        opacity: 35,
+        hoverRestoreOpacity: true,
+        panelSize: 'compact',
+        claimSpeedMode: 'fast',
+        abandonSpeedMode: 'balanced',
+      })
+      expect(ui.isCollapsed()).toBe(true)
+      expect(ui.getSpeedMode()).toBe('fast')
+      ui.destroy()
     })
   })
 })

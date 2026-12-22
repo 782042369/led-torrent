@@ -11,7 +11,10 @@
 // @match        *://*/claim.php*
 // @match        *://pterclub.net/getusertorrentlist.php*
 // @match        *://pterclub.com/getusertorrentlist.php*
+// @grant        GM_addValueChangeListener
 // @grant        GM_getValue
+// @grant        GM_registerMenuCommand
+// @grant        GM_removeValueChangeListener
 // @grant        GM_setValue
 // ==/UserScript==
 
@@ -60,7 +63,6 @@ SSD_ADOPT: "/adopt.php"
     MAX_CONCURRENCY: 3,
     REQUESTS_PER_MINUTE: 135,
     DEFAULT_SPEED_MODE: "balanced",
-    ABANDON_SPEED_MODE: "safe",
     BACKOFF_MULTIPLIER: 1.8,
     MAX_DELAY_MULTIPLIER: 4,
     RECOVERY_STEP: 0.85,
@@ -1063,8 +1065,43 @@ static isVisible(element) {
     return false;
   }
   const UNSET_SENTINEL = "__LED_TORRENT_UNSET__";
-  function getGMStorage() {
+  function getGMGlobal() {
     return globalThis;
+  }
+  function resolveGMGetValue() {
+    if (typeof GM_getValue === "function") {
+      return GM_getValue;
+    }
+    const candidate = getGMGlobal().GM_getValue;
+    return typeof candidate === "function" ? candidate : void 0;
+  }
+  function resolveGMSetValue() {
+    if (typeof GM_setValue === "function") {
+      return GM_setValue;
+    }
+    const candidate = getGMGlobal().GM_setValue;
+    return typeof candidate === "function" ? candidate : void 0;
+  }
+  function resolveGMAddListener() {
+    if (typeof GM_addValueChangeListener === "function") {
+      return GM_addValueChangeListener;
+    }
+    const candidate = getGMGlobal().GM_addValueChangeListener;
+    return typeof candidate === "function" ? candidate : void 0;
+  }
+  function resolveGMRemoveListener() {
+    if (typeof GM_removeValueChangeListener === "function") {
+      return GM_removeValueChangeListener;
+    }
+    const candidate = getGMGlobal().GM_removeValueChangeListener;
+    return typeof candidate === "function" ? candidate : void 0;
+  }
+  function resolveGMRegisterMenu() {
+    if (typeof GM_registerMenuCommand === "function") {
+      return GM_registerMenuCommand;
+    }
+    const candidate = getGMGlobal().GM_registerMenuCommand;
+    return typeof candidate === "function" ? candidate : void 0;
   }
   function readLocalStorage(key) {
     try {
@@ -1083,8 +1120,8 @@ static isVisible(element) {
   }
   function getPersistedValue(key, defaultValue) {
     try {
-      const gmGet = getGMStorage().GM_getValue;
-      if (typeof gmGet === "function") {
+      const gmGet = resolveGMGetValue();
+      if (gmGet) {
         const value = gmGet(key, UNSET_SENTINEL);
         if (value !== UNSET_SENTINEL && value !== void 0) {
           return value;
@@ -1097,8 +1134,8 @@ static isVisible(element) {
   }
   function setPersistedValue(key, value) {
     try {
-      const gmSet = getGMStorage().GM_setValue;
-      if (typeof gmSet === "function") {
+      const gmSet = resolveGMSetValue();
+      if (gmSet) {
         gmSet(key, value);
         return;
       }
@@ -1107,6 +1144,41 @@ static isVisible(element) {
     try {
       const serialized = typeof value === "string" ? value : JSON.stringify(value);
       globalThis.localStorage?.setItem(key, serialized);
+    } catch {
+    }
+  }
+  function watchPersistedValue(key, listener) {
+    try {
+      const addListener = resolveGMAddListener();
+      if (!addListener) {
+        return () => {
+        };
+      }
+      const listenerId = addListener(key, (_name, _oldValue, newValue) => {
+        if (newValue !== void 0) {
+          listener(newValue);
+        }
+      });
+      return () => {
+        try {
+          const removeListener = resolveGMRemoveListener();
+          if (removeListener) {
+            removeListener(listenerId);
+          }
+        } catch {
+        }
+      };
+    } catch {
+      return () => {
+      };
+    }
+  }
+  function registerMenuCommand(caption, onClick) {
+    try {
+      const register = resolveGMRegisterMenu();
+      if (register) {
+        register(caption, onClick);
+      }
     } catch {
     }
   }
@@ -1316,7 +1388,7 @@ async abandonTorrents(claimIds, ui, options) {
     }
   }
   const springAdapter = new SpringSiteAdapter();
-  const panelStyles = '@charset "UTF-8";@keyframes lt-slide-in{0%{opacity:0;transform:translate(-10px)}to{opacity:1;transform:translate(0)}}@keyframes lt-pulse{0%,to{opacity:1;transform:scale(1)}50%{opacity:.5;transform:scale(.85)}}@keyframes lt-top-bubbles{0%{background-position:5% 90%,10% 90%,10% 90%,15% 90%,25% 90%,25% 90%,40% 90%,55% 90%,70% 90%}50%{background-position:0% 80%,0% 20%,10% 40%,20% 0%,30% 30%,22% 50%,50% 50%,65% 20%,90% 30%}to{background-position:0% 70%,0% 10%,10% 30%,20% -10%,30% 20%,22% 40%,50% 40%,65% 10%,90% 20%;background-size:0% 0%,0% 0%,0% 0%,0% 0%,0% 0%,0% 0%,0% 0%,0% 0%,0% 0%}}@keyframes lt-bottom-bubbles{0%{background-position:10% -10%,30% 10%,55% -10%,70% -10%,85% -10%,70% -10%,70% 0%}50%{background-position:0% 80%,20% 80%,45% 60%,60% 100%,75% 70%,95% 60%,105% 0%}to{background-position:0% 90%,20% 90%,45% 70%,60% 110%,75% 80%,95% 70%,110% 10%;background-size:0% 0%,0% 0%,0% 0%,0% 0%,0% 0%,0% 0%,0% 0%}}:host{all:initial;position:fixed;top:80px;left:20px;z-index:2147483000;display:block;font-family:-apple-system,BlinkMacSystemFont,Segoe UI,Roboto,PingFang SC,Microsoft YaHei,sans-serif;font-size:13px;line-height:1.5;color:#f8fafc;color-scheme:dark;box-sizing:border-box}:host([hidden]){display:none}*,*:before,*:after{box-sizing:border-box}[hidden]{display:none!important}.lt-panel{display:flex;flex-direction:column;gap:8px;width:264px;max-width:calc(100vw - 32px);max-height:calc(100vh - 96px);padding:10px;overflow:hidden;background:#0f172aeb;border:1px solid rgba(148,163,184,.24);border-radius:14px;box-shadow:0 18px 40px #0206178c,0 2px 10px #02061759;backdrop-filter:blur(12px);-webkit-backdrop-filter:blur(12px);color:#f8fafc;text-align:left;opacity:var(--lt-idle-opacity, 1);transition:opacity .25s ease}.lt-panel:hover,.lt-panel:focus-within,.lt-panel[data-confirming=true]{opacity:1}.lt-panel--collapsed{width:auto;max-width:calc(100vw - 32px);padding:5px 9px;gap:0;border-radius:999px}.lt-panel--collapsed .lt-title{max-width:96px;font-size:12px}.lt-panel--collapsed .lt-icon-btn:not([aria-expanded]){display:none}.lt-panel--collapsed .lt-body{display:none}.lt-header{display:flex;align-items:center;justify-content:space-between;gap:8px;min-width:0}.lt-title-group{display:flex;align-items:center;gap:8px;min-width:0;flex:1}.lt-status-dot{flex:0 0 auto;width:8px;height:8px;border-radius:999px;background:#94a3b8;box-shadow:0 0 0 2px #94a3b833;transition:background-color .25s ease,box-shadow .25s ease}.lt-panel[data-status=loading] .lt-status-dot,.lt-panel[data-status=running] .lt-status-dot{background:#38bdf8;box-shadow:0 0 0 2px #38bdf847;animation:lt-pulse 1.4s ease-in-out infinite}.lt-panel[data-status=cancelling] .lt-status-dot,.lt-panel[data-status=cancelled] .lt-status-dot{background:#eab308;box-shadow:0 0 0 2px #eab30847}.lt-panel[data-status=cancelling] .lt-status-dot{animation:lt-pulse 1s ease-in-out infinite}.lt-panel[data-status=success] .lt-status-dot{background:#22c55e;box-shadow:0 0 0 2px #22c55e47}.lt-panel[data-status=error] .lt-status-dot{background:#ef4444;box-shadow:0 0 0 2px #ef444447}.lt-title{margin:0;font-size:13px;font-weight:600;line-height:1.3;color:#f8fafc;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.lt-header-actions{display:flex;align-items:center;gap:6px;flex:0 0 auto}.lt-body{display:flex;flex-direction:column;gap:10px;min-height:0;flex:1;overflow:hidden}.lt-actions{display:flex;align-items:stretch;gap:8px}.lt-speed-control{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:4px 6px 4px 10px;background:#1e293be0;border:1px solid rgba(148,163,184,.24);border-radius:10px}.lt-speed-label{flex:0 0 auto;font-size:12px;font-weight:500;color:#cbd5e1;-webkit-user-select:none;user-select:none}.lt-speed-group{display:inline-flex;align-items:center;gap:3px;padding:2px;background:#94a3b838;border-radius:6px}.lt-speed-btn{margin:0;padding:3px 10px;appearance:none;border:1px solid transparent;border-radius:5px;background:transparent;color:#cbd5e1;font-family:inherit;font-size:11px;font-weight:600;line-height:1.3;cursor:pointer;-webkit-user-select:none;user-select:none;transition:background-color .16s ease,color .16s ease,border-color .16s ease}.lt-speed-btn:hover:not(:disabled):not(.lt-speed-btn--active){color:#f8fafc;background:#94a3b829}.lt-speed-btn--active{background:linear-gradient(135deg,#d4006c,#a30052);color:#f8fafc;border-color:#ffffff1f}.lt-speed-btn:disabled{opacity:.55;cursor:not-allowed}.lt-speed-btn:focus-visible{outline:2px solid #f8fafc;outline-offset:1px}.lt-progress{display:flex;flex-direction:column;gap:6px;padding:9px 10px;background:#1e293be0;border:1px solid rgba(148,163,184,.24);border-radius:10px}.lt-progress-header{display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:12px;line-height:1.3}.lt-progress-label{color:#cbd5e1;font-weight:500;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.lt-progress-text{flex:0 0 auto;color:#f8fafc;font-variant-numeric:tabular-nums;font-weight:600}.lt-progress-track{width:100%;height:7px;overflow:hidden;border-radius:999px;background:#94a3b838}.lt-progress-fill{width:0%;height:100%;border-radius:999px;background:linear-gradient(90deg,#d4006c,#38bdf8);transition:width .25s ease}.lt-confirm{display:flex;flex-direction:column;gap:8px;padding:10px 11px;background:#7f1d1d47;border:1px solid rgba(239,68,68,.55);border-left:3px solid #ef4444;border-radius:10px}.lt-confirm-title{margin:0;font-size:13px;font-weight:600;line-height:1.35;color:#f8fafc}.lt-confirm-message{margin:0;font-size:12px;line-height:1.5;color:#e2e8f0;overflow-wrap:anywhere}.lt-confirm-actions{display:flex;align-items:center;justify-content:flex-end;gap:8px}@media(max-width:480px){:host{top:16px;left:16px}.lt-panel{width:calc(100vw - 32px);max-height:calc(100vh - 32px)}}@media(prefers-reduced-motion:reduce){.lt-panel,.lt-panel *,.lt-panel *:before,.lt-panel *:after{animation-duration:.01ms!important;animation-iteration-count:1!important;transition-duration:.01ms!important}}.lt-stats{display:flex;flex-wrap:wrap;gap:6px;margin:0;padding:0;list-style:none}.lt-stats:empty{display:none}.lt-stat-badge{display:inline-flex;align-items:center;gap:4px;margin:0;padding:3px 8px;background:#1e293be0;border:1px solid rgba(148,163,184,.24);border-radius:999px;font-size:11px;line-height:1.4;color:#cbd5e1;overflow-wrap:anywhere}.lt-stat-value{color:#f8fafc;font-weight:700;font-variant-numeric:tabular-nums}.lt-log-section{display:flex;flex-direction:column;gap:4px;min-height:0;flex:1}.lt-log-notice{margin:0;padding:2px 4px;font-size:11px;line-height:1.3;color:#94a3b8;text-align:center}.lt-log-list{margin:0;padding:0;list-style:none;max-height:280px;overflow-y:auto;overflow-x:hidden;scrollbar-width:thin;scrollbar-color:rgba(148,163,184,.45) transparent}.lt-log-list:empty{display:none}.lt-log-list:focus-visible{outline:2px solid #38bdf8;outline-offset:2px;border-radius:6px}.lt-log-list::-webkit-scrollbar{width:6px}.lt-log-list::-webkit-scrollbar-track{background:transparent}.lt-log-list::-webkit-scrollbar-thumb{background:#94a3b866;border-radius:3px}.lt-log-list::-webkit-scrollbar-thumb:hover{background:#94a3b8a6}.lt-log-item{margin:0 0 6px;padding:7px 10px;background:#1e293be0;border:1px solid rgba(148,163,184,.24);border-left:3px solid #38bdf8;border-radius:8px;color:#e2e8f0;font-size:12px;font-weight:500;line-height:1.45;list-style:none;overflow-wrap:anywhere}.lt-log-item:last-child{margin-bottom:0}.lt-log-item--animated{animation:lt-slide-in .25s ease-out}.lt-log-item--info{border-left-color:#38bdf8}.lt-log-item--success{border-left-color:#22c55e;color:#86efac}.lt-log-item--warning{border-left-color:#eab308;color:#fde047}.lt-log-item--error{border-left-color:#ef4444;color:#fca5a5}.lt-btn{position:relative;isolation:isolate;display:inline-flex;align-items:center;justify-content:center;flex:1;min-width:0;min-height:34px;margin:0;padding:7px 12px;appearance:none;border:1px solid transparent;border-radius:10px;background:linear-gradient(135deg,#d4006c,#a30052);box-shadow:0 4px 14px #a3005261;color:#f8fafc;font-family:inherit;font-size:12.5px;font-weight:600;line-height:1.35;text-align:center;cursor:pointer;-webkit-user-select:none;user-select:none;overflow-wrap:anywhere;transition:transform .16s ease,box-shadow .25s ease,background .25s ease,border-color .16s ease,opacity .16s ease}.lt-btn:hover:not(:disabled){background:linear-gradient(135deg,#b8005d,#8c0046);box-shadow:0 6px 18px #a300527a;transform:translateY(-1px)}.lt-btn:active:not(:disabled){background:linear-gradient(135deg,#9e0050,#75003a);transform:scale(.98) translateY(0);box-shadow:0 2px 8px #75003a66}.lt-btn:disabled{opacity:.65;cursor:not-allowed;transform:none}.lt-btn:focus-visible{outline:2px solid #f8fafc;outline-offset:2px}.lt-btn:before,.lt-btn:after{position:absolute;left:-20%;z-index:-1;display:none;width:140%;height:100%;content:"";background-repeat:no-repeat;pointer-events:none}.lt-btn:before{top:-75%;background-image:radial-gradient(circle,#ff2d8f 20%,transparent 20%),radial-gradient(circle,transparent 20%,#ff2d8f 20%,transparent 30%),radial-gradient(circle,#ff2d8f 20%,transparent 20%),radial-gradient(circle,#ff2d8f 20%,transparent 20%),radial-gradient(circle,transparent 10%,#ff2d8f 15%,transparent 20%),radial-gradient(circle,#ff2d8f 20%,transparent 20%),radial-gradient(circle,#ff2d8f 20%,transparent 20%),radial-gradient(circle,#ff2d8f 20%,transparent 20%),radial-gradient(circle,#ff2d8f 20%,transparent 20%);background-size:10% 10%,20% 20%,15% 15%,20% 20%,18% 18%,10% 10%,15% 15%,10% 10%,18% 18%}.lt-btn:after{bottom:-75%;background-image:radial-gradient(circle,#ff2d8f 20%,transparent 20%),radial-gradient(circle,#ff2d8f 20%,transparent 20%),radial-gradient(circle,transparent 10%,#ff2d8f 15%,transparent 20%),radial-gradient(circle,#ff2d8f 20%,transparent 20%),radial-gradient(circle,#ff2d8f 20%,transparent 20%),radial-gradient(circle,#ff2d8f 20%,transparent 20%),radial-gradient(circle,#ff2d8f 20%,transparent 20%);background-size:15% 15%,20% 20%,18% 18%,20% 20%,15% 15%,10% 10%,20% 20%}.lt-btn--animate:before{display:block;animation:lt-top-bubbles ease-in-out .75s forwards}.lt-btn--animate:after{display:block;animation:lt-bottom-bubbles ease-in-out .75s forwards}.lt-btn--danger{background:linear-gradient(135deg,#dc2626,#991b1b);box-shadow:0 4px 14px #991b1b61}.lt-btn--danger:hover:not(:disabled){background:linear-gradient(135deg,#b91c1c,#7f1d1d);box-shadow:0 6px 18px #991b1b80}.lt-btn--danger:active:not(:disabled){background:linear-gradient(135deg,#7f1d1d 0% 100%)}.lt-btn--success{background:linear-gradient(135deg,#15803d,#166534);box-shadow:0 4px 12px #15803d59}.lt-btn--success:hover:not(:disabled){background:linear-gradient(135deg,#166534,#14532d);box-shadow:0 6px 16px #15803d73}.lt-btn--error{background:linear-gradient(135deg,#b91c1c,#7f1d1d);border-color:#ef44448c;box-shadow:0 4px 14px #991b1b61}.lt-btn--cancel,.lt-btn--secondary{flex:0 0 auto;background:#334155b8;border-color:#94a3b86b;box-shadow:none;color:#f8fafc;white-space:nowrap}.lt-btn--cancel:hover:not(:disabled),.lt-btn--secondary:hover:not(:disabled){background:#475569d9;box-shadow:none}.lt-btn--cancel:active:not(:disabled),.lt-btn--secondary:active:not(:disabled){background:#334155f2;box-shadow:none}.lt-btn--sm{flex:0 0 auto;min-height:30px;padding:5px 12px;font-size:12px;border-radius:6px}.lt-icon-btn{display:inline-flex;align-items:center;justify-content:center;min-width:24px;height:24px;margin:0;padding:0 6px;appearance:none;border:1px solid rgba(148,163,184,.24);border-radius:6px;background:#1e293be0;color:#cbd5e1;font-family:inherit;font-size:12px;font-weight:600;line-height:1;cursor:pointer;-webkit-user-select:none;user-select:none;transition:background-color .16s ease,border-color .16s ease,color .16s ease}.lt-icon-btn:hover:not(:disabled){background:#475569d9;border-color:#94a3b86b;color:#f8fafc}.lt-icon-btn--active{background:#d4006c47;border-color:#f472b68c;color:#f8fafc}.lt-icon-btn--active:hover:not(:disabled){background:#d4006c6b;border-color:#f472b6c7}.lt-icon-btn:disabled{opacity:.45;cursor:not-allowed}.lt-icon-btn:focus-visible{outline:2px solid #f8fafc;outline-offset:2px}';
+  const panelStyles = '@charset "UTF-8";@keyframes lt-slide-in{0%{opacity:0;transform:translate(-10px)}to{opacity:1;transform:translate(0)}}@keyframes lt-pulse{0%,to{opacity:1;transform:scale(1)}50%{opacity:.5;transform:scale(.85)}}@keyframes lt-top-bubbles{0%{background-position:5% 90%,10% 90%,10% 90%,15% 90%,25% 90%,25% 90%,40% 90%,55% 90%,70% 90%}50%{background-position:0% 80%,0% 20%,10% 40%,20% 0%,30% 30%,22% 50%,50% 50%,65% 20%,90% 30%}to{background-position:0% 70%,0% 10%,10% 30%,20% -10%,30% 20%,22% 40%,50% 40%,65% 10%,90% 20%;background-size:0% 0%,0% 0%,0% 0%,0% 0%,0% 0%,0% 0%,0% 0%,0% 0%,0% 0%}}@keyframes lt-bottom-bubbles{0%{background-position:10% -10%,30% 10%,55% -10%,70% -10%,85% -10%,70% -10%,70% 0%}50%{background-position:0% 80%,20% 80%,45% 60%,60% 100%,75% 70%,95% 60%,105% 0%}to{background-position:0% 90%,20% 90%,45% 70%,60% 110%,75% 80%,95% 70%,110% 10%;background-size:0% 0%,0% 0%,0% 0%,0% 0%,0% 0%,0% 0%,0% 0%}}:host{all:initial;position:fixed;top:80px;left:20px;z-index:2147483000;display:block;font-family:-apple-system,BlinkMacSystemFont,Segoe UI,Roboto,PingFang SC,Microsoft YaHei,sans-serif;font-size:13px;line-height:1.5;color:#f8fafc;color-scheme:dark;box-sizing:border-box}:host([hidden]){display:none}*,*:before,*:after{box-sizing:border-box}[hidden]{display:none!important}.lt-panel{display:flex;flex-direction:column;gap:8px;width:252px;max-width:calc(100vw - 32px);max-height:calc(100vh - 96px);padding:9px;overflow:hidden;background:#0f172aeb;border:1px solid rgba(148,163,184,.24);border-radius:14px;box-shadow:0 18px 40px #0206178c,0 2px 10px #02061759;backdrop-filter:blur(12px);-webkit-backdrop-filter:blur(12px);color:#f8fafc;text-align:left;opacity:var(--lt-idle-opacity, 1);transition:opacity .25s ease}.lt-panel[data-hover-restore=true]:hover:not([data-preview-opacity=true]),.lt-panel[data-hover-restore=true]:focus-within:not([data-preview-opacity=true]),.lt-panel[data-confirming=true]{opacity:1}.lt-panel[data-size=mini]{width:224px;padding:8px;gap:6px}.lt-panel[data-size=normal]{width:288px;padding:11px;gap:9px}.lt-panel--collapsed{width:auto!important;max-width:calc(100vw - 32px);padding:4px 8px!important;gap:0!important;border-radius:999px}.lt-panel--collapsed .lt-title{max-width:84px;font-size:12px}.lt-panel--collapsed .lt-icon-btn:not([data-action=collapse]){display:none}.lt-panel--collapsed .lt-body{display:none}.lt-panel--collapsed[data-size=mini]{padding:4px 7px!important}.lt-panel--collapsed[data-size=mini] .lt-title{display:none}.lt-panel--collapsed[data-size=mini] .lt-title-group{flex:0 0 auto;gap:6px}.lt-header{display:flex;align-items:center;justify-content:space-between;gap:8px;min-width:0}.lt-title-group{display:flex;align-items:center;gap:8px;min-width:0;flex:1}.lt-status-dot{flex:0 0 auto;width:8px;height:8px;border-radius:999px;background:#94a3b8;box-shadow:0 0 0 2px #94a3b833;transition:background-color .25s ease,box-shadow .25s ease}.lt-panel[data-status=loading] .lt-status-dot,.lt-panel[data-status=running] .lt-status-dot{background:#38bdf8;box-shadow:0 0 0 2px #38bdf847;animation:lt-pulse 1.4s ease-in-out infinite}.lt-panel[data-status=cancelling] .lt-status-dot,.lt-panel[data-status=cancelled] .lt-status-dot{background:#eab308;box-shadow:0 0 0 2px #eab30847}.lt-panel[data-status=cancelling] .lt-status-dot{animation:lt-pulse 1s ease-in-out infinite}.lt-panel[data-status=success] .lt-status-dot{background:#22c55e;box-shadow:0 0 0 2px #22c55e47}.lt-panel[data-status=error] .lt-status-dot{background:#ef4444;box-shadow:0 0 0 2px #ef444447}.lt-title{margin:0;font-size:13px;font-weight:600;line-height:1.3;color:#f8fafc;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.lt-header-actions{display:flex;align-items:center;gap:6px;flex:0 0 auto}.lt-body{display:flex;flex-direction:column;gap:10px;min-height:0;flex:1;overflow:hidden}.lt-actions{display:flex;align-items:stretch;gap:8px}.lt-speed-control{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:4px 6px 4px 10px;background:#1e293be0;border:1px solid rgba(148,163,184,.24);border-radius:10px}.lt-speed-label{flex:0 0 auto;font-size:12px;font-weight:500;color:#cbd5e1;-webkit-user-select:none;user-select:none}.lt-speed-group{display:inline-flex;align-items:center;gap:3px;padding:2px;background:#94a3b838;border-radius:6px}.lt-speed-btn{margin:0;padding:3px 10px;appearance:none;border:1px solid transparent;border-radius:5px;background:transparent;color:#cbd5e1;font-family:inherit;font-size:11px;font-weight:600;line-height:1.3;cursor:pointer;-webkit-user-select:none;user-select:none;transition:background-color .16s ease,color .16s ease,border-color .16s ease}.lt-speed-btn:hover:not(:disabled):not(.lt-speed-btn--active){color:#f8fafc;background:#94a3b829}.lt-speed-btn--active{background:linear-gradient(135deg,#d4006c,#a30052);color:#f8fafc;border-color:#ffffff1f}.lt-speed-btn:disabled{opacity:.55;cursor:not-allowed}.lt-speed-btn:focus-visible{outline:2px solid #f8fafc;outline-offset:1px}.lt-settings{display:flex;flex-direction:column;gap:8px;padding:9px 10px;max-height:290px;overflow-y:auto;background:#1e293be0;border:1px solid rgba(148,163,184,.42);border-radius:10px;scrollbar-width:thin;scrollbar-color:rgba(148,163,184,.35) transparent}.lt-settings::-webkit-scrollbar{width:4px}.lt-settings::-webkit-scrollbar-thumb{background:#94a3b859;border-radius:999px}.lt-settings-header{display:flex;align-items:center;justify-content:space-between;gap:8px}.lt-settings-title{margin:0;font-size:12px;font-weight:600;color:#f8fafc}.lt-settings-row{display:flex;flex-direction:column;gap:5px}.lt-settings-row--inline{flex-direction:row;align-items:center;justify-content:space-between}.lt-settings-label-row{display:flex;align-items:center;justify-content:space-between;gap:8px}.lt-settings-label{font-size:11px;font-weight:500;color:#cbd5e1;-webkit-user-select:none;user-select:none}.lt-settings-value{font-size:11px;font-weight:600;color:#f8fafc;font-variant-numeric:tabular-nums}.lt-settings-range{width:100%;margin:0;accent-color:#d4006c;cursor:pointer}.lt-settings-presets,.lt-settings-segmented{display:grid;grid-template-columns:repeat(3,1fr);gap:3px;padding:2px;background:#94a3b838;border-radius:6px}.lt-settings-seg-btn{margin:0;padding:3px 6px;appearance:none;border:1px solid transparent;border-radius:5px;background:transparent;color:#cbd5e1;font-family:inherit;font-size:11px;font-weight:600;line-height:1.3;cursor:pointer;-webkit-user-select:none;user-select:none;transition:background-color .16s ease,color .16s ease,border-color .16s ease}.lt-settings-seg-btn:hover:not(:disabled):not(.lt-settings-seg-btn--active){color:#f8fafc;background:#94a3b829}.lt-settings-seg-btn--active{background:linear-gradient(135deg,#d4006c,#a30052);color:#f8fafc;border-color:#ffffff1f}.lt-settings-seg-btn:focus-visible{outline:2px solid #f8fafc;outline-offset:1px}.lt-settings-toggle{display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:11px;color:#e2e8f0;cursor:pointer;-webkit-user-select:none;user-select:none}.lt-settings-toggle input[type=checkbox]{margin:0;width:14px;height:14px;accent-color:#d4006c;cursor:pointer}.lt-settings-footer{display:flex;align-items:center;justify-content:space-between;gap:8px;padding-top:4px;border-top:1px solid rgba(148,163,184,.24)}.lt-settings-note{margin:0;font-size:10px;color:#cbd5e1}.lt-progress{display:flex;flex-direction:column;gap:6px;padding:9px 10px;background:#1e293be0;border:1px solid rgba(148,163,184,.24);border-radius:10px}.lt-progress-header{display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:12px;line-height:1.3}.lt-progress-label{color:#cbd5e1;font-weight:500;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.lt-progress-text{flex:0 0 auto;color:#f8fafc;font-variant-numeric:tabular-nums;font-weight:600}.lt-progress-track{width:100%;height:7px;overflow:hidden;border-radius:999px;background:#94a3b838}.lt-progress-fill{width:0%;height:100%;border-radius:999px;background:linear-gradient(90deg,#d4006c,#38bdf8);transition:width .25s ease}.lt-confirm{display:flex;flex-direction:column;gap:8px;padding:10px 11px;background:#7f1d1d47;border:1px solid rgba(239,68,68,.55);border-left:3px solid #ef4444;border-radius:10px}.lt-confirm-title{margin:0;font-size:13px;font-weight:600;line-height:1.35;color:#f8fafc}.lt-confirm-message{margin:0;font-size:12px;line-height:1.5;color:#e2e8f0;overflow-wrap:anywhere}.lt-confirm-actions{display:flex;align-items:center;justify-content:flex-end;gap:8px}@media(max-width:480px){:host{top:16px;left:16px}.lt-panel{width:calc(100vw - 32px);max-height:calc(100vh - 32px)}}@media(prefers-reduced-motion:reduce){.lt-panel,.lt-panel *,.lt-panel *:before,.lt-panel *:after{animation-duration:.01ms!important;animation-iteration-count:1!important;transition-duration:.01ms!important}}.lt-stats{display:flex;flex-wrap:wrap;gap:6px;margin:0;padding:0;list-style:none}.lt-stats:empty{display:none}.lt-stat-badge{display:inline-flex;align-items:center;gap:4px;margin:0;padding:3px 8px;background:#1e293be0;border:1px solid rgba(148,163,184,.24);border-radius:999px;font-size:11px;line-height:1.4;color:#cbd5e1;overflow-wrap:anywhere}.lt-stat-value{color:#f8fafc;font-weight:700;font-variant-numeric:tabular-nums}.lt-log-section{display:flex;flex-direction:column;gap:4px;min-height:0;flex:1}.lt-log-notice{margin:0;padding:2px 4px;font-size:11px;line-height:1.3;color:#94a3b8;text-align:center}.lt-log-list{margin:0;padding:0;list-style:none;max-height:280px;overflow-y:auto;overflow-x:hidden;scrollbar-width:thin;scrollbar-color:rgba(148,163,184,.45) transparent}.lt-log-list:empty{display:none}.lt-log-list:focus-visible{outline:2px solid #38bdf8;outline-offset:2px;border-radius:6px}.lt-log-list::-webkit-scrollbar{width:6px}.lt-log-list::-webkit-scrollbar-track{background:transparent}.lt-log-list::-webkit-scrollbar-thumb{background:#94a3b866;border-radius:3px}.lt-log-list::-webkit-scrollbar-thumb:hover{background:#94a3b8a6}.lt-log-item{margin:0 0 6px;padding:7px 10px;background:#1e293be0;border:1px solid rgba(148,163,184,.24);border-left:3px solid #38bdf8;border-radius:8px;color:#e2e8f0;font-size:12px;font-weight:500;line-height:1.45;list-style:none;overflow-wrap:anywhere}.lt-log-item:last-child{margin-bottom:0}.lt-log-item--animated{animation:lt-slide-in .25s ease-out}.lt-log-item--info{border-left-color:#38bdf8}.lt-log-item--success{border-left-color:#22c55e;color:#86efac}.lt-log-item--warning{border-left-color:#eab308;color:#fde047}.lt-log-item--error{border-left-color:#ef4444;color:#fca5a5}.lt-btn{position:relative;isolation:isolate;display:inline-flex;align-items:center;justify-content:center;flex:1;min-width:0;min-height:34px;margin:0;padding:7px 12px;appearance:none;border:1px solid transparent;border-radius:10px;background:linear-gradient(135deg,#d4006c,#a30052);box-shadow:0 4px 14px #a3005261;color:#f8fafc;font-family:inherit;font-size:12.5px;font-weight:600;line-height:1.35;text-align:center;cursor:pointer;-webkit-user-select:none;user-select:none;overflow-wrap:anywhere;transition:transform .16s ease,box-shadow .25s ease,background .25s ease,border-color .16s ease,opacity .16s ease}.lt-btn:hover:not(:disabled){background:linear-gradient(135deg,#b8005d,#8c0046);box-shadow:0 6px 18px #a300527a;transform:translateY(-1px)}.lt-btn:active:not(:disabled){background:linear-gradient(135deg,#9e0050,#75003a);transform:scale(.98) translateY(0);box-shadow:0 2px 8px #75003a66}.lt-btn:disabled{opacity:.65;cursor:not-allowed;transform:none}.lt-btn:focus-visible{outline:2px solid #f8fafc;outline-offset:2px}.lt-btn:before,.lt-btn:after{position:absolute;left:-20%;z-index:-1;display:none;width:140%;height:100%;content:"";background-repeat:no-repeat;pointer-events:none}.lt-btn:before{top:-75%;background-image:radial-gradient(circle,#ff2d8f 20%,transparent 20%),radial-gradient(circle,transparent 20%,#ff2d8f 20%,transparent 30%),radial-gradient(circle,#ff2d8f 20%,transparent 20%),radial-gradient(circle,#ff2d8f 20%,transparent 20%),radial-gradient(circle,transparent 10%,#ff2d8f 15%,transparent 20%),radial-gradient(circle,#ff2d8f 20%,transparent 20%),radial-gradient(circle,#ff2d8f 20%,transparent 20%),radial-gradient(circle,#ff2d8f 20%,transparent 20%),radial-gradient(circle,#ff2d8f 20%,transparent 20%);background-size:10% 10%,20% 20%,15% 15%,20% 20%,18% 18%,10% 10%,15% 15%,10% 10%,18% 18%}.lt-btn:after{bottom:-75%;background-image:radial-gradient(circle,#ff2d8f 20%,transparent 20%),radial-gradient(circle,#ff2d8f 20%,transparent 20%),radial-gradient(circle,transparent 10%,#ff2d8f 15%,transparent 20%),radial-gradient(circle,#ff2d8f 20%,transparent 20%),radial-gradient(circle,#ff2d8f 20%,transparent 20%),radial-gradient(circle,#ff2d8f 20%,transparent 20%),radial-gradient(circle,#ff2d8f 20%,transparent 20%);background-size:15% 15%,20% 20%,18% 18%,20% 20%,15% 15%,10% 10%,20% 20%}.lt-btn--animate:before{display:block;animation:lt-top-bubbles ease-in-out .75s forwards}.lt-btn--animate:after{display:block;animation:lt-bottom-bubbles ease-in-out .75s forwards}.lt-btn--danger{background:linear-gradient(135deg,#dc2626,#991b1b);box-shadow:0 4px 14px #991b1b61}.lt-btn--danger:hover:not(:disabled){background:linear-gradient(135deg,#b91c1c,#7f1d1d);box-shadow:0 6px 18px #991b1b80}.lt-btn--danger:active:not(:disabled){background:linear-gradient(135deg,#7f1d1d 0% 100%)}.lt-btn--success{background:linear-gradient(135deg,#15803d,#166534);box-shadow:0 4px 12px #15803d59}.lt-btn--success:hover:not(:disabled){background:linear-gradient(135deg,#166534,#14532d);box-shadow:0 6px 16px #15803d73}.lt-btn--error{background:linear-gradient(135deg,#b91c1c,#7f1d1d);border-color:#ef44448c;box-shadow:0 4px 14px #991b1b61}.lt-btn--cancel,.lt-btn--secondary{flex:0 0 auto;background:#334155b8;border-color:#94a3b86b;box-shadow:none;color:#f8fafc;white-space:nowrap}.lt-btn--cancel:hover:not(:disabled),.lt-btn--secondary:hover:not(:disabled){background:#475569d9;box-shadow:none}.lt-btn--cancel:active:not(:disabled),.lt-btn--secondary:active:not(:disabled){background:#334155f2;box-shadow:none}.lt-btn--sm{flex:0 0 auto;min-height:30px;padding:5px 12px;font-size:12px;border-radius:6px}.lt-icon-btn{display:inline-flex;align-items:center;justify-content:center;min-width:24px;height:24px;margin:0;padding:0 6px;appearance:none;border:1px solid rgba(148,163,184,.24);border-radius:6px;background:#1e293be0;color:#cbd5e1;font-family:inherit;font-size:12px;font-weight:600;line-height:1;cursor:pointer;-webkit-user-select:none;user-select:none;transition:background-color .16s ease,border-color .16s ease,color .16s ease}.lt-icon-btn:hover:not(:disabled){background:#475569d9;border-color:#94a3b86b;color:#f8fafc}.lt-icon-btn--active{background:#d4006c47;border-color:#f472b68c;color:#f8fafc}.lt-icon-btn--active:hover:not(:disabled){background:#d4006c6b;border-color:#f472b6c7}.lt-icon-btn:disabled{opacity:.45;cursor:not-allowed}.lt-icon-btn:focus-visible{outline:2px solid #f8fafc;outline-offset:2px}.lt-text-btn{margin:0;padding:2px 6px;appearance:none;border:1px solid rgba(148,163,184,.24);border-radius:6px;background:transparent;color:#cbd5e1;font-family:inherit;font-size:11px;font-weight:500;line-height:1.3;cursor:pointer;-webkit-user-select:none;user-select:none;transition:background-color .16s ease,border-color .16s ease,color .16s ease}.lt-text-btn:hover:not(:disabled){background:#475569d9;border-color:#94a3b86b;color:#f8fafc}.lt-text-btn:focus-visible{outline:2px solid #f8fafc;outline-offset:1px}';
   const DEFAULT_MAX_LOG_ITEMS = 200;
   const ROOT_DATA_ATTR = "data-led-torrent-root";
   const FLUSH_INTERVAL_MS = 50;
@@ -1325,33 +1397,55 @@ async abandonTorrents(claimIds, ui, options) {
   const AUTO_SCROLL_THRESHOLD_PX = 24;
   const ANIMATION_DURATION_MS = 750;
   const ANIMATE_CLASS = "lt-btn--animate";
+  const MIN_OPACITY = 20;
+  const MAX_OPACITY = 100;
+  const OPACITY_PREVIEW_MS = 900;
   const BUSY_STATUSES = new Set(["loading", "running", "cancelling"]);
   const SPEED_MODE_OPTIONS = [
     { mode: "safe", label: "稳健", title: "2 并发 · 拟人慢速（约 60 次/分，适合风控较严站点）" },
     { mode: "balanced", label: "均衡", title: "3 并发 · 拟人节奏 + 自动降速（约 135 次/分，推荐）" },
     { mode: "fast", label: "极速", title: "5 并发 · 快速拟人 + 自动降速（约 240 次/分）" }
   ];
-  const OPACITY_CYCLE = ["solid", "medium", "low"];
-  const OPACITY_CONFIG = {
-    solid: {
-      cssValue: "1",
-      label: "透",
-      title: "当前：不透明（点击切换 65% 半透明）",
-      active: false
-    },
-    medium: {
-      cssValue: "0.65",
-      label: "65%",
-      title: "当前：65% 半透明，悬停恢复清晰（点击切换 35%）",
-      active: true
-    },
-    low: {
-      cssValue: "0.35",
-      label: "35%",
-      title: "当前：35% 半透明，悬停恢复清晰（点击恢复不透明）",
-      active: true
-    }
+  const PANEL_SIZE_OPTIONS = [
+    { size: "mini", label: "迷你", title: "最紧凑（折叠态仅留状态点与 +）" },
+    { size: "compact", label: "紧凑", title: "推荐宽度，遮挡较少" },
+    { size: "normal", label: "标准", title: "更宽的日志与文字空间" }
+  ];
+  const OPACITY_PRESETS = [30, 60, 100];
+  const DEFAULT_USER_SETTINGS = {
+    collapsed: false,
+    opacity: 100,
+    hoverRestoreOpacity: true,
+    panelSize: "compact",
+    claimSpeedMode: "balanced",
+    abandonSpeedMode: "safe"
   };
+  function isValidSpeedMode(value) {
+    return value === "safe" || value === "balanced" || value === "fast";
+  }
+  function isValidPanelSize(value) {
+    return value === "mini" || value === "compact" || value === "normal";
+  }
+  function clampOpacity(value, fallback) {
+    if (typeof value === "number" && Number.isFinite(value)) {
+      return Math.min(MAX_OPACITY, Math.max(MIN_OPACITY, Math.round(value)));
+    }
+    return fallback;
+  }
+  function normalizeUserSettings(input) {
+    if (typeof input !== "object" || input === null) {
+      return { ...DEFAULT_USER_SETTINGS };
+    }
+    const record = input;
+    return {
+      collapsed: typeof record.collapsed === "boolean" ? record.collapsed : DEFAULT_USER_SETTINGS.collapsed,
+      opacity: clampOpacity(record.opacity, DEFAULT_USER_SETTINGS.opacity),
+      hoverRestoreOpacity: typeof record.hoverRestoreOpacity === "boolean" ? record.hoverRestoreOpacity : DEFAULT_USER_SETTINGS.hoverRestoreOpacity,
+      panelSize: isValidPanelSize(record.panelSize) ? record.panelSize : DEFAULT_USER_SETTINGS.panelSize,
+      claimSpeedMode: isValidSpeedMode(record.claimSpeedMode) ? record.claimSpeedMode : DEFAULT_USER_SETTINGS.claimSpeedMode,
+      abandonSpeedMode: isValidSpeedMode(record.abandonSpeedMode) ? record.abandonSpeedMode : DEFAULT_USER_SETTINGS.abandonSpeedMode
+    };
+  }
   function formatEta(seconds) {
     const safeSeconds = Math.max(1, Math.ceil(seconds));
     if (safeSeconds < 60) {
@@ -1369,27 +1463,79 @@ async abandonTorrents(claimIds, ui, options) {
     maxLogItems;
     messageQueue = [];
     updateTimer = null;
+    previewTimer = null;
     trimmedCount = 0;
-    collapsed = false;
+    settings = { ...DEFAULT_USER_SETTINGS };
+    settingsOpen = false;
+    settingsChangeHandler = null;
     collapsedChangeHandler = null;
-    opacity = "solid";
-    opacityChangeHandler = null;
+    destroyHandlers = [];
     destroyed = false;
     cancelHandler = null;
     pendingConfirmResolve = null;
     speedMode = "balanced";
     speedModeChangeHandler = null;
     speedButtonHandlers;
-    onCollapseClick = () => {
-      const next = !this.collapsed;
+    sizeButtonHandlers;
+    claimSpeedButtonHandlers;
+    abandonSpeedButtonHandlers;
+    opacityPresetHandlers = new Map();
+    onSettingsButtonClick = () => {
+      if (this.settingsOpen) {
+        this.closeSettings();
+      } else {
+        this.openSettings();
+      }
+    };
+    onSettingsCloseClick = () => {
+      this.closeSettings();
+    };
+    onSettingsResetClick = () => {
+      if (this.destroyed) {
+        return;
+      }
+      this.settings = { ...DEFAULT_USER_SETTINGS };
+      this.applySettingsToDOM();
+      this.emitSettingsChange();
+    };
+    onSettingsKeyDown = (event) => {
+      if (event.key === "Escape" && this.settingsOpen) {
+        event.stopPropagation();
+        this.closeSettings();
+      }
+    };
+    onOpacityRangeInput = () => {
+      if (this.destroyed) {
+        return;
+      }
+      const next = clampOpacity(Number(this.elements.opacityRange.value), this.settings.opacity);
+      this.settings.opacity = next;
+      this.applyOpacityToDOM();
+      this.triggerOpacityPreview();
+      this.emitSettingsChange();
+    };
+    onHoverRestoreChange = () => {
+      if (this.destroyed) {
+        return;
+      }
+      this.settings.hoverRestoreOpacity = this.elements.hoverRestoreCheckbox.checked;
+      this.applyOpacityToDOM();
+      this.emitSettingsChange();
+    };
+    onCollapsedCheckboxChange = () => {
+      if (this.destroyed) {
+        return;
+      }
+      const next = this.elements.collapsedCheckbox.checked;
       this.setCollapsed(next);
       this.collapsedChangeHandler?.(next);
+      this.emitSettingsChange();
     };
-    onOpacityClick = () => {
-      const currentIndex = OPACITY_CYCLE.indexOf(this.opacity);
-      const next = OPACITY_CYCLE[(currentIndex + 1) % OPACITY_CYCLE.length] ?? "solid";
-      this.setOpacity(next);
-      this.opacityChangeHandler?.(next);
+    onCollapseClick = () => {
+      const next = !this.settings.collapsed;
+      this.setCollapsed(next);
+      this.collapsedChangeHandler?.(next);
+      this.emitSettingsChange();
     };
     onClearClick = () => {
       this.clearMessages();
@@ -1420,7 +1566,28 @@ async abandonTorrents(claimIds, ui, options) {
         balanced: () => this.selectSpeedMode("balanced"),
         fast: () => this.selectSpeedMode("fast")
       };
-      this.elements.opacityButton.addEventListener("click", this.onOpacityClick);
+      this.sizeButtonHandlers = {
+        mini: () => this.updateSetting("panelSize", "mini"),
+        compact: () => this.updateSetting("panelSize", "compact"),
+        normal: () => this.updateSetting("panelSize", "normal")
+      };
+      this.claimSpeedButtonHandlers = {
+        safe: () => this.updateSetting("claimSpeedMode", "safe"),
+        balanced: () => this.updateSetting("claimSpeedMode", "balanced"),
+        fast: () => this.updateSetting("claimSpeedMode", "fast")
+      };
+      this.abandonSpeedButtonHandlers = {
+        safe: () => this.updateSetting("abandonSpeedMode", "safe"),
+        balanced: () => this.updateSetting("abandonSpeedMode", "balanced"),
+        fast: () => this.updateSetting("abandonSpeedMode", "fast")
+      };
+      this.elements.settingsButton.addEventListener("click", this.onSettingsButtonClick);
+      this.elements.settingsCloseButton.addEventListener("click", this.onSettingsCloseClick);
+      this.elements.settingsResetButton.addEventListener("click", this.onSettingsResetClick);
+      this.elements.settingsContainer.addEventListener("keydown", this.onSettingsKeyDown);
+      this.elements.opacityRange.addEventListener("input", this.onOpacityRangeInput);
+      this.elements.hoverRestoreCheckbox.addEventListener("change", this.onHoverRestoreChange);
+      this.elements.collapsedCheckbox.addEventListener("change", this.onCollapsedCheckboxChange);
       this.elements.collapseButton.addEventListener("click", this.onCollapseClick);
       this.elements.clearButton.addEventListener("click", this.onClearClick);
       this.elements.cancelButton.addEventListener("click", this.onCancelClick);
@@ -1429,9 +1596,27 @@ async abandonTorrents(claimIds, ui, options) {
       this.elements.confirmContainer.addEventListener("keydown", this.onConfirmKeyDown);
       for (const option of SPEED_MODE_OPTIONS) {
         this.elements.speedButtons[option.mode].addEventListener("click", this.speedButtonHandlers[option.mode]);
+        this.elements.claimSpeedButtons[option.mode].addEventListener("click", this.claimSpeedButtonHandlers[option.mode]);
+        this.elements.abandonSpeedButtons[option.mode].addEventListener("click", this.abandonSpeedButtonHandlers[option.mode]);
       }
+      for (const option of PANEL_SIZE_OPTIONS) {
+        this.elements.sizeButtons[option.size].addEventListener("click", this.sizeButtonHandlers[option.size]);
+      }
+      for (const preset of this.elements.opacityPresetButtons) {
+        const handler = () => {
+          if (this.destroyed) {
+            return;
+          }
+          this.settings.opacity = preset.value;
+          this.applyOpacityToDOM();
+          this.triggerOpacityPreview();
+          this.emitSettingsChange();
+        };
+        this.opacityPresetHandlers.set(preset.button, handler);
+        preset.button.addEventListener("click", handler);
+      }
+      this.applySettingsToDOM();
       this.applySpeedModeUI();
-      this.applyOpacityUI();
     }
 setTitle(title) {
       this.elements.titleEl.textContent = title;
@@ -1541,29 +1726,54 @@ onSpeedModeChange(handler) {
       this.speedModeChangeHandler = handler;
     }
 isCollapsed() {
-      return this.collapsed;
+      return this.settings.collapsed;
     }
 setCollapsed(collapsed) {
-      this.collapsed = collapsed;
-      const { panel, collapseButton } = this.elements;
-      panel.classList.toggle("lt-panel--collapsed", collapsed);
-      collapseButton.setAttribute("aria-expanded", String(!collapsed));
-      collapseButton.setAttribute("aria-label", collapsed ? "展开面板" : "折叠面板");
-      collapseButton.title = collapsed ? "展开面板" : "折叠面板";
-      collapseButton.textContent = collapsed ? "+" : "−";
+      this.settings.collapsed = collapsed;
+      this.applyCollapsedToDOM();
     }
 onCollapsedChange(handler) {
       this.collapsedChangeHandler = handler;
     }
-getOpacity() {
-      return this.opacity;
+getSettings() {
+      return { ...this.settings };
     }
-setOpacity(opacity) {
-      this.opacity = opacity;
-      this.applyOpacityUI();
+applySettings(settings) {
+      this.settings = normalizeUserSettings(settings);
+      this.applySettingsToDOM();
     }
-onOpacityChange(handler) {
-      this.opacityChangeHandler = handler;
+onSettingsChange(handler) {
+      this.settingsChangeHandler = handler;
+    }
+openSettings() {
+      if (this.destroyed) {
+        return;
+      }
+      if (this.settings.collapsed) {
+        this.settings.collapsed = false;
+        this.applyCollapsedToDOM();
+      }
+      this.settingsOpen = true;
+      this.elements.settingsContainer.hidden = false;
+      this.elements.panel.dataset.settingsOpen = "true";
+      this.elements.settingsButton.classList.add("lt-icon-btn--active");
+      this.elements.settingsButton.setAttribute("aria-expanded", "true");
+      this.elements.opacityRange.focus();
+    }
+closeSettings() {
+      this.settingsOpen = false;
+      this.clearOpacityPreview();
+      this.elements.settingsContainer.hidden = true;
+      delete this.elements.panel.dataset.settingsOpen;
+      this.elements.settingsButton.classList.remove("lt-icon-btn--active");
+      this.elements.settingsButton.setAttribute("aria-expanded", "false");
+    }
+onDestroy(handler) {
+      if (this.destroyed) {
+        handler();
+        return;
+      }
+      this.destroyHandlers.push(handler);
     }
 requestConfirm(options) {
       if (this.destroyed) {
@@ -1572,7 +1782,7 @@ requestConfirm(options) {
       if (this.pendingConfirmResolve) {
         this.resolvePendingConfirm(false);
       }
-      if (this.collapsed) {
+      if (this.settings.collapsed) {
         this.setCollapsed(false);
       }
       const { confirmContainer, confirmTitle, confirmMessage, confirmOkButton, confirmCancelButton } = this.elements;
@@ -1606,15 +1816,22 @@ destroy() {
         clearTimeout(this.updateTimer);
         this.updateTimer = null;
       }
+      this.clearOpacityPreview();
       this.messageQueue = [];
       this.resolvePendingConfirm(false);
       this.cancelHandler = null;
       this.speedModeChangeHandler = null;
       this.collapsedChangeHandler = null;
-      this.opacityChangeHandler = null;
+      this.settingsChangeHandler = null;
       ButtonAnimator.cancel(this.elements.button);
       ButtonAnimator.cancel(this.elements.cancelButton);
-      this.elements.opacityButton.removeEventListener("click", this.onOpacityClick);
+      this.elements.settingsButton.removeEventListener("click", this.onSettingsButtonClick);
+      this.elements.settingsCloseButton.removeEventListener("click", this.onSettingsCloseClick);
+      this.elements.settingsResetButton.removeEventListener("click", this.onSettingsResetClick);
+      this.elements.settingsContainer.removeEventListener("keydown", this.onSettingsKeyDown);
+      this.elements.opacityRange.removeEventListener("input", this.onOpacityRangeInput);
+      this.elements.hoverRestoreCheckbox.removeEventListener("change", this.onHoverRestoreChange);
+      this.elements.collapsedCheckbox.removeEventListener("change", this.onCollapsedCheckboxChange);
       this.elements.collapseButton.removeEventListener("click", this.onCollapseClick);
       this.elements.clearButton.removeEventListener("click", this.onClearClick);
       this.elements.cancelButton.removeEventListener("click", this.onCancelClick);
@@ -1623,6 +1840,23 @@ destroy() {
       this.elements.confirmContainer.removeEventListener("keydown", this.onConfirmKeyDown);
       for (const option of SPEED_MODE_OPTIONS) {
         this.elements.speedButtons[option.mode].removeEventListener("click", this.speedButtonHandlers[option.mode]);
+        this.elements.claimSpeedButtons[option.mode].removeEventListener("click", this.claimSpeedButtonHandlers[option.mode]);
+        this.elements.abandonSpeedButtons[option.mode].removeEventListener("click", this.abandonSpeedButtonHandlers[option.mode]);
+      }
+      for (const option of PANEL_SIZE_OPTIONS) {
+        this.elements.sizeButtons[option.size].removeEventListener("click", this.sizeButtonHandlers[option.size]);
+      }
+      for (const [btn, handler] of this.opacityPresetHandlers) {
+        btn.removeEventListener("click", handler);
+      }
+      this.opacityPresetHandlers.clear();
+      const handlers = this.destroyHandlers;
+      this.destroyHandlers = [];
+      for (const handler of handlers) {
+        try {
+          handler();
+        } catch {
+        }
       }
       this.elements.host.remove();
     }
@@ -1670,6 +1904,79 @@ destroy() {
         logNotice.textContent = "";
       }
     }
+    updateSetting(key, value) {
+      if (this.destroyed || this.settings[key] === value) {
+        return;
+      }
+      this.settings[key] = value;
+      this.applySettingsToDOM();
+      this.emitSettingsChange();
+    }
+    emitSettingsChange() {
+      this.settingsChangeHandler?.(this.getSettings());
+    }
+    applySettingsToDOM() {
+      this.applyCollapsedToDOM();
+      this.applyOpacityToDOM();
+      this.elements.panel.dataset.size = this.settings.panelSize;
+      this.elements.hoverRestoreCheckbox.checked = this.settings.hoverRestoreOpacity;
+      this.elements.collapsedCheckbox.checked = this.settings.collapsed;
+      for (const option of PANEL_SIZE_OPTIONS) {
+        const btn = this.elements.sizeButtons[option.size];
+        const active = option.size === this.settings.panelSize;
+        btn.setAttribute("aria-checked", String(active));
+        btn.classList.toggle("lt-settings-seg-btn--active", active);
+      }
+      for (const option of SPEED_MODE_OPTIONS) {
+        const claimBtn = this.elements.claimSpeedButtons[option.mode];
+        const claimActive = option.mode === this.settings.claimSpeedMode;
+        claimBtn.setAttribute("aria-checked", String(claimActive));
+        claimBtn.classList.toggle("lt-settings-seg-btn--active", claimActive);
+        const abandonBtn = this.elements.abandonSpeedButtons[option.mode];
+        const abandonActive = option.mode === this.settings.abandonSpeedMode;
+        abandonBtn.setAttribute("aria-checked", String(abandonActive));
+        abandonBtn.classList.toggle("lt-settings-seg-btn--active", abandonActive);
+      }
+    }
+    applyCollapsedToDOM() {
+      const { panel, collapseButton, collapsedCheckbox } = this.elements;
+      const collapsed = this.settings.collapsed;
+      panel.classList.toggle("lt-panel--collapsed", collapsed);
+      collapseButton.setAttribute("aria-expanded", String(!collapsed));
+      collapseButton.setAttribute("aria-label", collapsed ? "展开面板" : "折叠面板");
+      collapseButton.title = collapsed ? "展开面板" : "折叠面板";
+      collapseButton.textContent = collapsed ? "+" : "−";
+      collapsedCheckbox.checked = collapsed;
+    }
+    applyOpacityToDOM() {
+      const { panel, opacityRange, opacityValueEl, opacityPresetButtons } = this.elements;
+      const percent = clampOpacity(this.settings.opacity, DEFAULT_USER_SETTINGS.opacity);
+      this.settings.opacity = percent;
+      panel.style.setProperty("--lt-idle-opacity", String(percent / 100));
+      panel.dataset.hoverRestore = String(this.settings.hoverRestoreOpacity);
+      opacityRange.value = String(percent);
+      opacityValueEl.textContent = `${percent}%`;
+      for (const preset of opacityPresetButtons) {
+        const active = preset.value === percent;
+        preset.button.setAttribute("aria-pressed", String(active));
+        preset.button.classList.toggle("lt-settings-seg-btn--active", active);
+      }
+    }
+    triggerOpacityPreview() {
+      this.clearOpacityPreview();
+      this.elements.panel.dataset.previewOpacity = "true";
+      this.previewTimer = window.setTimeout(() => {
+        this.previewTimer = null;
+        delete this.elements.panel.dataset.previewOpacity;
+      }, OPACITY_PREVIEW_MS);
+    }
+    clearOpacityPreview() {
+      if (this.previewTimer !== null) {
+        clearTimeout(this.previewTimer);
+        this.previewTimer = null;
+      }
+      delete this.elements.panel.dataset.previewOpacity;
+    }
     selectSpeedMode(mode) {
       if (this.destroyed || this.elements.speedButtons[mode].disabled) {
         return;
@@ -1689,17 +1996,6 @@ destroy() {
         btn.classList.toggle("lt-speed-btn--active", active);
       }
     }
-    applyOpacityUI() {
-      const config = OPACITY_CONFIG[this.opacity];
-      const { panel, opacityButton } = this.elements;
-      panel.style.setProperty("--lt-idle-opacity", config.cssValue);
-      panel.dataset.opacity = this.opacity;
-      opacityButton.textContent = config.label;
-      opacityButton.title = config.title;
-      opacityButton.setAttribute("aria-label", config.title);
-      opacityButton.setAttribute("aria-pressed", String(config.active));
-      opacityButton.classList.toggle("lt-icon-btn--active", config.active);
-    }
     resolvePendingConfirm(confirmed) {
       const resolve = this.pendingConfirmResolve;
       this.pendingConfirmResolve = null;
@@ -1709,6 +2005,26 @@ destroy() {
         resolve(confirmed);
       }
     }
+  }
+  function createSegmentedSpeedGroup(ariaLabel, datasetKey) {
+    const group = document.createElement("div");
+    group.className = "lt-settings-segmented";
+    group.setAttribute("role", "radiogroup");
+    group.setAttribute("aria-label", ariaLabel);
+    const buttons = {};
+    for (const option of SPEED_MODE_OPTIONS) {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "lt-settings-seg-btn";
+      btn.setAttribute("role", "radio");
+      btn.setAttribute("aria-checked", "false");
+      btn.dataset[datasetKey] = option.mode;
+      btn.title = option.title;
+      btn.textContent = option.label;
+      buttons[option.mode] = btn;
+      group.appendChild(btn);
+    }
+    return { group, buttons };
   }
   class UICreator {
 static createPanel() {
@@ -1720,6 +2036,8 @@ static createPanel() {
       const panel = document.createElement("section");
       panel.className = "lt-panel";
       panel.dataset.status = "idle";
+      panel.dataset.size = DEFAULT_USER_SETTINGS.panelSize;
+      panel.dataset.hoverRestore = String(DEFAULT_USER_SETTINGS.hoverRestoreOpacity);
       panel.setAttribute("role", "region");
       panel.setAttribute("aria-label", "LED Torrent 操作面板");
       const header = document.createElement("header");
@@ -1736,14 +2054,14 @@ static createPanel() {
       titleGroup.appendChild(titleEl);
       const headerActions = document.createElement("div");
       headerActions.className = "lt-header-actions";
-      const opacityButton = document.createElement("button");
-      opacityButton.type = "button";
-      opacityButton.className = "lt-icon-btn";
-      opacityButton.dataset.action = "opacity";
-      opacityButton.setAttribute("aria-label", OPACITY_CONFIG.solid.title);
-      opacityButton.setAttribute("aria-pressed", "false");
-      opacityButton.title = OPACITY_CONFIG.solid.title;
-      opacityButton.textContent = OPACITY_CONFIG.solid.label;
+      const settingsButton = document.createElement("button");
+      settingsButton.type = "button";
+      settingsButton.className = "lt-icon-btn";
+      settingsButton.dataset.action = "settings";
+      settingsButton.setAttribute("aria-label", "统一设置");
+      settingsButton.setAttribute("aria-expanded", "false");
+      settingsButton.title = "统一设置（透明度、折叠记忆、尺寸与默认节奏）";
+      settingsButton.textContent = "设";
       const clearButton = document.createElement("button");
       clearButton.type = "button";
       clearButton.className = "lt-icon-btn";
@@ -1753,11 +2071,12 @@ static createPanel() {
       const collapseButton = document.createElement("button");
       collapseButton.type = "button";
       collapseButton.className = "lt-icon-btn";
+      collapseButton.dataset.action = "collapse";
       collapseButton.setAttribute("aria-label", "折叠面板");
       collapseButton.setAttribute("aria-expanded", "true");
       collapseButton.title = "折叠面板";
       collapseButton.textContent = "−";
-      headerActions.appendChild(opacityButton);
+      headerActions.appendChild(settingsButton);
       headerActions.appendChild(clearButton);
       headerActions.appendChild(collapseButton);
       header.appendChild(titleGroup);
@@ -1801,6 +2120,140 @@ static createPanel() {
       }
       speedControl.appendChild(speedLabel);
       speedControl.appendChild(speedGroup);
+      const settingsContainer = document.createElement("div");
+      settingsContainer.className = "lt-settings";
+      settingsContainer.hidden = true;
+      settingsContainer.setAttribute("role", "dialog");
+      settingsContainer.setAttribute("aria-modal", "false");
+      settingsContainer.setAttribute("aria-label", "统一设置");
+      const settingsHeader = document.createElement("div");
+      settingsHeader.className = "lt-settings-header";
+      const settingsTitle = document.createElement("p");
+      settingsTitle.className = "lt-settings-title";
+      settingsTitle.textContent = "统一设置 · 全站同步";
+      const settingsCloseButton = document.createElement("button");
+      settingsCloseButton.type = "button";
+      settingsCloseButton.className = "lt-text-btn";
+      settingsCloseButton.dataset.action = "close-settings";
+      settingsCloseButton.textContent = "完成";
+      settingsHeader.appendChild(settingsTitle);
+      settingsHeader.appendChild(settingsCloseButton);
+      const opacityRow = document.createElement("div");
+      opacityRow.className = "lt-settings-row";
+      const opacityLabelRow = document.createElement("div");
+      opacityLabelRow.className = "lt-settings-label-row";
+      const opacityLabel = document.createElement("label");
+      opacityLabel.className = "lt-settings-label";
+      opacityLabel.htmlFor = "lt-opacity-range";
+      opacityLabel.textContent = "面板透明度";
+      const opacityValueEl = document.createElement("span");
+      opacityValueEl.className = "lt-settings-value";
+      opacityValueEl.textContent = `${DEFAULT_USER_SETTINGS.opacity}%`;
+      opacityLabelRow.appendChild(opacityLabel);
+      opacityLabelRow.appendChild(opacityValueEl);
+      const opacityRange = document.createElement("input");
+      opacityRange.id = "lt-opacity-range";
+      opacityRange.type = "range";
+      opacityRange.className = "lt-settings-range";
+      opacityRange.min = String(MIN_OPACITY);
+      opacityRange.max = String(MAX_OPACITY);
+      opacityRange.step = "5";
+      opacityRange.value = String(DEFAULT_USER_SETTINGS.opacity);
+      const opacityPresetsEl = document.createElement("div");
+      opacityPresetsEl.className = "lt-settings-presets";
+      const opacityPresetButtons = OPACITY_PRESETS.map((value) => {
+        const presetBtn = document.createElement("button");
+        presetBtn.type = "button";
+        presetBtn.className = "lt-settings-seg-btn";
+        presetBtn.dataset.opacityPreset = String(value);
+        presetBtn.setAttribute("aria-pressed", "false");
+        presetBtn.textContent = `${value}%`;
+        opacityPresetsEl.appendChild(presetBtn);
+        return { value, button: presetBtn };
+      });
+      opacityRow.appendChild(opacityLabelRow);
+      opacityRow.appendChild(opacityRange);
+      opacityRow.appendChild(opacityPresetsEl);
+      const hoverRestoreLabel = document.createElement("label");
+      hoverRestoreLabel.className = "lt-settings-toggle";
+      const hoverRestoreText = document.createElement("span");
+      hoverRestoreText.textContent = "悬停时自动恢复清晰";
+      const hoverRestoreCheckbox = document.createElement("input");
+      hoverRestoreCheckbox.type = "checkbox";
+      hoverRestoreCheckbox.dataset.setting = "hoverRestoreOpacity";
+      hoverRestoreCheckbox.checked = DEFAULT_USER_SETTINGS.hoverRestoreOpacity;
+      hoverRestoreLabel.appendChild(hoverRestoreText);
+      hoverRestoreLabel.appendChild(hoverRestoreCheckbox);
+      const collapsedLabel = document.createElement("label");
+      collapsedLabel.className = "lt-settings-toggle";
+      const collapsedText = document.createElement("span");
+      collapsedText.textContent = "跨站默认折叠面板";
+      const collapsedCheckbox = document.createElement("input");
+      collapsedCheckbox.type = "checkbox";
+      collapsedCheckbox.dataset.setting = "collapsed";
+      collapsedCheckbox.checked = DEFAULT_USER_SETTINGS.collapsed;
+      collapsedLabel.appendChild(collapsedText);
+      collapsedLabel.appendChild(collapsedCheckbox);
+      const sizeRow = document.createElement("div");
+      sizeRow.className = "lt-settings-row";
+      const sizeLabel = document.createElement("span");
+      sizeLabel.className = "lt-settings-label";
+      sizeLabel.textContent = "面板尺寸";
+      const sizeGroup = document.createElement("div");
+      sizeGroup.className = "lt-settings-segmented";
+      sizeGroup.setAttribute("role", "radiogroup");
+      sizeGroup.setAttribute("aria-label", "面板尺寸");
+      const sizeButtons = {};
+      for (const option of PANEL_SIZE_OPTIONS) {
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "lt-settings-seg-btn";
+        btn.setAttribute("role", "radio");
+        btn.setAttribute("aria-checked", "false");
+        btn.dataset.panelSize = option.size;
+        btn.title = option.title;
+        btn.textContent = option.label;
+        sizeButtons[option.size] = btn;
+        sizeGroup.appendChild(btn);
+      }
+      sizeRow.appendChild(sizeLabel);
+      sizeRow.appendChild(sizeGroup);
+      const claimSpeedRow = document.createElement("div");
+      claimSpeedRow.className = "lt-settings-row";
+      const claimSpeedLabel = document.createElement("span");
+      claimSpeedLabel.className = "lt-settings-label";
+      claimSpeedLabel.textContent = "默认领种节奏";
+      const { group: claimSpeedGroup, buttons: claimSpeedButtons } = createSegmentedSpeedGroup("默认领种节奏", "claimSpeed");
+      claimSpeedRow.appendChild(claimSpeedLabel);
+      claimSpeedRow.appendChild(claimSpeedGroup);
+      const abandonSpeedRow = document.createElement("div");
+      abandonSpeedRow.className = "lt-settings-row";
+      const abandonSpeedLabel = document.createElement("span");
+      abandonSpeedLabel.className = "lt-settings-label";
+      abandonSpeedLabel.textContent = "默认弃种节奏";
+      const { group: abandonSpeedGroup, buttons: abandonSpeedButtons } = createSegmentedSpeedGroup("默认弃种节奏", "abandonSpeed");
+      abandonSpeedRow.appendChild(abandonSpeedLabel);
+      abandonSpeedRow.appendChild(abandonSpeedGroup);
+      const settingsFooter = document.createElement("div");
+      settingsFooter.className = "lt-settings-footer";
+      const settingsNote = document.createElement("p");
+      settingsNote.className = "lt-settings-note";
+      settingsNote.textContent = "经油猴存储跨站实时同步";
+      const settingsResetButton = document.createElement("button");
+      settingsResetButton.type = "button";
+      settingsResetButton.className = "lt-text-btn";
+      settingsResetButton.dataset.action = "reset-settings";
+      settingsResetButton.textContent = "恢复默认";
+      settingsFooter.appendChild(settingsNote);
+      settingsFooter.appendChild(settingsResetButton);
+      settingsContainer.appendChild(settingsHeader);
+      settingsContainer.appendChild(opacityRow);
+      settingsContainer.appendChild(hoverRestoreLabel);
+      settingsContainer.appendChild(collapsedLabel);
+      settingsContainer.appendChild(sizeRow);
+      settingsContainer.appendChild(claimSpeedRow);
+      settingsContainer.appendChild(abandonSpeedRow);
+      settingsContainer.appendChild(settingsFooter);
       const progressContainer = document.createElement("div");
       progressContainer.className = "lt-progress";
       progressContainer.hidden = true;
@@ -1875,6 +2328,7 @@ static createPanel() {
       logSection.appendChild(messageList);
       body.appendChild(actions);
       body.appendChild(speedControl);
+      body.appendChild(settingsContainer);
       body.appendChild(progressContainer);
       body.appendChild(confirmContainer);
       body.appendChild(statsList);
@@ -1889,13 +2343,24 @@ static createPanel() {
         container: panel,
         panel,
         titleEl,
-        opacityButton,
+        settingsButton,
         collapseButton,
         clearButton,
         button,
         cancelButton,
         speedGroup,
         speedButtons,
+        settingsContainer,
+        opacityRange,
+        opacityValueEl,
+        opacityPresetButtons,
+        hoverRestoreCheckbox,
+        collapsedCheckbox,
+        sizeButtons,
+        claimSpeedButtons,
+        abandonSpeedButtons,
+        settingsResetButton,
+        settingsCloseButton,
         progressContainer,
         progressBar,
         progressFill,
@@ -2034,33 +2499,43 @@ static cancel(element) {
     return "";
   }
   const ROOT_SELECTOR = '[data-led-torrent-root="true"]';
-  const SPEED_STORAGE_PREFIX = "led-torrent:speed-mode:";
-  const COLLAPSED_STORAGE_KEY = "led-torrent:panel-collapsed";
-  const OPACITY_STORAGE_KEY = "led-torrent:panel-opacity";
-  function isSpeedMode(value) {
-    return value === "safe" || value === "balanced" || value === "fast";
+  const SETTINGS_STORAGE_KEY = "led-torrent:settings:v1";
+  const LEGACY_CLAIM_SPEED_KEY = "led-torrent:speed-mode:claim";
+  const LEGACY_ABANDON_SPEED_KEY = "led-torrent:speed-mode:abandon";
+  const LEGACY_COLLAPSED_KEY = "led-torrent:panel-collapsed";
+  const LEGACY_OPACITY_KEY = "led-torrent:panel-opacity";
+  const LEGACY_OPACITY_MAP = {
+    solid: 100,
+    medium: 65,
+    low: 35
+  };
+  let activeUI = null;
+  let menuRegistered = false;
+  function loadUnifiedSettings() {
+    const stored = getPersistedValue(SETTINGS_STORAGE_KEY, null);
+    if (stored !== null && typeof stored === "object") {
+      return normalizeUserSettings(stored);
+    }
+    const legacyOpacity = getPersistedValue(LEGACY_OPACITY_KEY, void 0);
+    const mappedOpacity = typeof legacyOpacity === "string" && legacyOpacity in LEGACY_OPACITY_MAP ? LEGACY_OPACITY_MAP[legacyOpacity] : typeof legacyOpacity === "number" ? legacyOpacity : DEFAULT_USER_SETTINGS.opacity;
+    return normalizeUserSettings({
+      collapsed: getPersistedValue(LEGACY_COLLAPSED_KEY, DEFAULT_USER_SETTINGS.collapsed),
+      opacity: mappedOpacity,
+      claimSpeedMode: getPersistedValue(LEGACY_CLAIM_SPEED_KEY, DEFAULT_USER_SETTINGS.claimSpeedMode),
+      abandonSpeedMode: getPersistedValue(LEGACY_ABANDON_SPEED_KEY, DEFAULT_USER_SETTINGS.abandonSpeedMode)
+    });
   }
-  function isPanelOpacity(value) {
-    return value === "solid" || value === "medium" || value === "low";
+  function saveUnifiedSettings(settings) {
+    setPersistedValue(SETTINGS_STORAGE_KEY, settings);
   }
-  function getSpeedStorageKey(action) {
-    return `${SPEED_STORAGE_PREFIX}${action === "abandon" ? "abandon" : "claim"}`;
-  }
-  function loadSavedSpeedMode(action) {
-    const fallback = action === "abandon" ? DEFAULTS.ABANDON_SPEED_MODE : DEFAULTS.DEFAULT_SPEED_MODE;
-    const saved = getPersistedValue(getSpeedStorageKey(action), fallback);
-    return isSpeedMode(saved) ? saved : fallback;
-  }
-  function saveSpeedMode(action, mode) {
-    setPersistedValue(getSpeedStorageKey(action), mode);
-  }
-  function loadSavedCollapsed() {
-    const saved = getPersistedValue(COLLAPSED_STORAGE_KEY, false);
-    return typeof saved === "boolean" ? saved : false;
-  }
-  function loadSavedOpacity() {
-    const saved = getPersistedValue(OPACITY_STORAGE_KEY, "solid");
-    return isPanelOpacity(saved) ? saved : "solid";
+  function ensureMenuRegistered() {
+    if (menuRegistered) {
+      return;
+    }
+    registerMenuCommand("⚙️ LED Torrent 统一设置", () => {
+      activeUI?.openSettings();
+    });
+    menuRegistered = true;
   }
   function formatProfileHint(mode) {
     const profile = SPEED_PROFILES[mode];
@@ -2204,18 +2679,35 @@ static cancel(element) {
     const elements = UICreator.createPanel();
     const ui = new UIManager(elements);
     const button = ui.getButton();
+    const applySpeedFromSettings = (settings) => {
+      ui.setSpeedMode(route.action === "abandon" ? settings.abandonSpeedMode : settings.claimSpeedMode);
+    };
+    const initialSettings = loadUnifiedSettings();
     ui.setTitle(route.name);
-    ui.setCollapsed(loadSavedCollapsed());
-    ui.onCollapsedChange((collapsed) => {
-      setPersistedValue(COLLAPSED_STORAGE_KEY, collapsed);
+    ui.applySettings(initialSettings);
+    applySpeedFromSettings(initialSettings);
+    ui.onSettingsChange((nextSettings) => {
+      saveUnifiedSettings(nextSettings);
+      applySpeedFromSettings(nextSettings);
     });
-    ui.setOpacity(loadSavedOpacity());
-    ui.onOpacityChange((opacity) => {
-      setPersistedValue(OPACITY_STORAGE_KEY, opacity);
-    });
-    ui.setSpeedMode(loadSavedSpeedMode(route.action));
     ui.onSpeedModeChange((mode) => {
-      saveSpeedMode(route.action, mode);
+      const current = ui.getSettings();
+      const updated = route.action === "abandon" ? { ...current, abandonSpeedMode: mode } : { ...current, claimSpeedMode: mode };
+      ui.applySettings(updated);
+      saveUnifiedSettings(updated);
+    });
+    const stopWatchingSettings = watchPersistedValue(SETTINGS_STORAGE_KEY, (rawValue) => {
+      const synced = normalizeUserSettings(rawValue);
+      ui.applySettings(synced);
+      applySpeedFromSettings(synced);
+    });
+    activeUI = ui;
+    ensureMenuRegistered();
+    ui.onDestroy(() => {
+      stopWatchingSettings();
+      if (activeUI === ui) {
+        activeUI = null;
+      }
     });
     ui.setStatus("idle", route.buttonText);
     if (route.danger) {

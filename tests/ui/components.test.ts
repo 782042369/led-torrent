@@ -4,7 +4,14 @@
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import { ButtonAnimator, DEFAULT_MAX_LOG_ITEMS, UICreator, UIManager } from '@/ui/components'
+import {
+  ButtonAnimator,
+  DEFAULT_MAX_LOG_ITEMS,
+  DEFAULT_USER_SETTINGS,
+  normalizeUserSettings,
+  UICreator,
+  UIManager,
+} from '@/ui/components'
 
 function createMountedPanel(maxLogItems = DEFAULT_MAX_LOG_ITEMS) {
   const elements = UICreator.createPanel()
@@ -329,45 +336,92 @@ describe('ui - UICreator & UIManager', () => {
     expect(onCollapsed).toHaveBeenCalledTimes(1)
   })
 
-  it('透明度按钮支持三档循环切换（solid -> medium -> low -> solid）并更新 CSS 变量', () => {
+  it('统一设置面板支持滑块/预设透明度、悬停恢复、尺寸、折叠双向同步、默认节奏与恢复默认', () => {
+    vi.useFakeTimers()
     const { elements, manager } = createMountedPanel()
-    const onOpacity = vi.fn()
-    manager.onOpacityChange(onOpacity)
+    const onSettingsChange = vi.fn()
+    manager.onSettingsChange(onSettingsChange)
 
-    expect(manager.getOpacity()).toBe('solid')
+    // 先折叠，打开统一设置时应自动展开
+    manager.setCollapsed(true)
+    elements.settingsButton.click()
+    expect(manager.isCollapsed()).toBe(false)
+    expect(elements.settingsContainer.hidden).toBe(false)
+    expect(elements.panel.dataset.settingsOpen).toBe('true')
+
+    // 透明度滑块与预览标记
+    elements.opacityRange.value = '40'
+    elements.opacityRange.dispatchEvent(new Event('input', { bubbles: true }))
+    expect(manager.getSettings().opacity).toBe(40)
+    expect(elements.opacityValueEl.textContent).toBe('40%')
+    expect(elements.panel.style.getPropertyValue('--lt-idle-opacity')).toBe('0.4')
+    expect(elements.panel.dataset.previewOpacity).toBe('true')
+
+    // 快捷预设 30%
+    const preset30 = elements.opacityPresetButtons.find(p => p.value === 30)!.button
+    preset30.click()
+    expect(manager.getSettings().opacity).toBe(30)
+    expect(elements.opacityValueEl.textContent).toBe('30%')
+
+    // 悬停自动恢复清晰开关
+    elements.hoverRestoreCheckbox.checked = false
+    elements.hoverRestoreCheckbox.dispatchEvent(new Event('change', { bubbles: true }))
+    expect(manager.getSettings().hoverRestoreOpacity).toBe(false)
+    expect(elements.panel.dataset.hoverRestore).toBe('false')
+
+    // 面板尺寸切换为迷你
+    elements.sizeButtons.mini.click()
+    expect(manager.getSettings().panelSize).toBe('mini')
+    expect(elements.panel.dataset.size).toBe('mini')
+
+    // 默认领种/弃种节奏
+    elements.claimSpeedButtons.fast.click()
+    elements.abandonSpeedButtons.balanced.click()
+    expect(manager.getSettings().claimSpeedMode).toBe('fast')
+    expect(manager.getSettings().abandonSpeedMode).toBe('balanced')
+
+    // 折叠复选框与标题栏按钮双向同步
+    elements.collapsedCheckbox.checked = true
+    elements.collapsedCheckbox.dispatchEvent(new Event('change', { bubbles: true }))
+    expect(manager.isCollapsed()).toBe(true)
+    expect(elements.collapseButton.getAttribute('aria-expanded')).toBe('false')
+
+    // 恢复默认
+    elements.settingsResetButton.click()
+    expect(manager.getSettings()).toEqual(DEFAULT_USER_SETTINGS)
     expect(elements.panel.style.getPropertyValue('--lt-idle-opacity')).toBe('1')
-    expect(elements.opacityButton.textContent).toBe('透')
-    expect(elements.opacityButton.getAttribute('aria-pressed')).toBe('false')
+    expect(elements.panel.dataset.size).toBe('compact')
 
-    elements.opacityButton.click()
-    expect(manager.getOpacity()).toBe('medium')
-    expect(elements.panel.style.getPropertyValue('--lt-idle-opacity')).toBe('0.65')
-    expect(elements.opacityButton.textContent).toBe('65%')
-    expect(elements.opacityButton.getAttribute('aria-pressed')).toBe('true')
-    expect(onOpacity).toHaveBeenLastCalledWith('medium')
+    // 按 Escape 关闭设置视图
+    elements.settingsContainer.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+    expect(elements.settingsContainer.hidden).toBe(true)
+    expect(elements.panel.dataset.settingsOpen).toBeUndefined()
 
-    elements.opacityButton.click()
-    expect(manager.getOpacity()).toBe('low')
-    expect(elements.panel.style.getPropertyValue('--lt-idle-opacity')).toBe('0.35')
-    expect(elements.opacityButton.textContent).toBe('35%')
-    expect(elements.opacityButton.getAttribute('aria-pressed')).toBe('true')
-    expect(onOpacity).toHaveBeenLastCalledWith('low')
-
-    elements.opacityButton.click()
-    expect(manager.getOpacity()).toBe('solid')
-    expect(elements.panel.style.getPropertyValue('--lt-idle-opacity')).toBe('1')
-    expect(elements.opacityButton.textContent).toBe('透')
-    expect(elements.opacityButton.getAttribute('aria-pressed')).toBe('false')
-    expect(onOpacity).toHaveBeenLastCalledWith('solid')
-
-    // setOpacity 不触发回调
-    manager.setOpacity('low')
-    expect(manager.getOpacity()).toBe('low')
-    expect(onOpacity).toHaveBeenCalledTimes(3)
-
+    expect(onSettingsChange).toHaveBeenCalled()
+    const callsBeforeDestroy = onSettingsChange.mock.calls.length
     manager.destroy()
-    elements.opacityButton.click()
-    expect(onOpacity).toHaveBeenCalledTimes(3)
+    preset30.click()
+    expect(onSettingsChange).toHaveBeenCalledTimes(callsBeforeDestroy)
+  })
+
+  it('normalizeUserSettings 正确钳制透明度边界并回落非法字段', () => {
+    expect(normalizeUserSettings(null)).toEqual(DEFAULT_USER_SETTINGS)
+    expect(normalizeUserSettings({
+      collapsed: 'bad',
+      opacity: 5,
+      hoverRestoreOpacity: 'yes',
+      panelSize: 'huge',
+      claimSpeedMode: 'turbo',
+      abandonSpeedMode: 'fast',
+    })).toEqual({
+      collapsed: false,
+      opacity: 20,
+      hoverRestoreOpacity: true,
+      panelSize: 'compact',
+      claimSpeedMode: 'balanced',
+      abandonSpeedMode: 'fast',
+    })
+    expect(normalizeUserSettings({ opacity: 150 }).opacity).toBe(100)
   })
 
   it('requestConfirm 期间设置 data-confirming=true 并在关闭后清除', async () => {

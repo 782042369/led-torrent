@@ -25,9 +25,26 @@ export type LogLevel = 'info' | 'success' | 'warning' | 'error'
 export type SpeedMode = 'safe' | 'balanced' | 'fast'
 
 /**
- * 面板透明度档位
+ * 面板透明度档位（兼容旧版枚举迁移）
  */
 export type PanelOpacity = 'solid' | 'medium' | 'low'
+
+/**
+ * 面板尺寸预设
+ */
+export type PanelSize = 'mini' | 'compact' | 'normal'
+
+/**
+ * 跨站点统一设置模型
+ */
+export interface UserSettings {
+  collapsed: boolean
+  opacity: number
+  hoverRestoreOpacity: boolean
+  panelSize: PanelSize
+  claimSpeedMode: SpeedMode
+  abandonSpeedMode: SpeedMode
+}
 
 /**
  * 面板内二次确认配置
@@ -60,9 +77,12 @@ export interface IUIManager {
   isCollapsed: () => boolean
   setCollapsed: (collapsed: boolean) => void
   onCollapsedChange: (handler: ((collapsed: boolean) => void) | null) => void
-  getOpacity: () => PanelOpacity
-  setOpacity: (opacity: PanelOpacity) => void
-  onOpacityChange: (handler: ((opacity: PanelOpacity) => void) | null) => void
+  getSettings: () => UserSettings
+  applySettings: (settings: UserSettings) => void
+  onSettingsChange: (handler: ((settings: UserSettings) => void) | null) => void
+  openSettings: () => void
+  closeSettings: () => void
+  onDestroy: (handler: () => void) => void
   requestConfirm: (options: ConfirmOptions) => Promise<boolean>
   getButton: () => HTMLButtonElement
   getHost: () => HTMLDivElement
@@ -78,13 +98,24 @@ export interface UIPanelElements {
   container: HTMLElement
   panel: HTMLElement
   titleEl: HTMLHeadingElement
-  opacityButton: HTMLButtonElement
+  settingsButton: HTMLButtonElement
   collapseButton: HTMLButtonElement
   clearButton: HTMLButtonElement
   button: HTMLButtonElement
   cancelButton: HTMLButtonElement
   speedGroup: HTMLDivElement
   speedButtons: Record<SpeedMode, HTMLButtonElement>
+  settingsContainer: HTMLDivElement
+  opacityRange: HTMLInputElement
+  opacityValueEl: HTMLSpanElement
+  opacityPresetButtons: ReadonlyArray<{ value: number, button: HTMLButtonElement }>
+  hoverRestoreCheckbox: HTMLInputElement
+  collapsedCheckbox: HTMLInputElement
+  sizeButtons: Record<PanelSize, HTMLButtonElement>
+  claimSpeedButtons: Record<SpeedMode, HTMLButtonElement>
+  abandonSpeedButtons: Record<SpeedMode, HTMLButtonElement>
+  settingsResetButton: HTMLButtonElement
+  settingsCloseButton: HTMLButtonElement
   progressContainer: HTMLDivElement
   progressBar: HTMLDivElement
   progressFill: HTMLDivElement

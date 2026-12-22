@@ -17,7 +17,7 @@ src/ui/
 
 ### `UIManager`（实现 `IUIManager`）
 - **构造**：`new UIManager(elements: UIPanelElements, maxLogItems = DEFAULT_MAX_LOG_ITEMS)`（默认上限 `200` 条日志）。
-- **速度档位与外观偏好 (`getSpeedMode`/`setSpeedMode`、`isCollapsed`/`setCollapsed`、`getOpacity`/`setOpacity`)**：支持三档速度（`safe`/`balanced`/`fast`）、面板折叠态与三档透明度（`solid`/`medium`/`low`，驱动 `--lt-idle-opacity`，悬停/聚焦/二次确认时恢复不透明）；由路由层接入 `GM_getValue`/`GM_setValue` 跨站点持久化。
+- **统一设置与外观偏好 (`getSettings`/`applySettings`/`onSettingsChange`、`openSettings`/`closeSettings`、`getSpeedMode`/`setSpeedMode`、`isCollapsed`/`setCollapsed`)**：支持透明度滑块（20%~100%）与快捷预设（30%/60%/100%）、悬停恢复清晰开关、跨站默认折叠开关、三档面板尺寸（`mini`/`compact`/`normal`）以及领种/弃种默认节奏；通过路由层接入词法作用域 `GM_*` 存储与多标签页监听实现跨站点实时同步，并支持从油猴扩展菜单直达。
 - **状态机 (`setStatus`)**：支持 `'idle' | 'loading' | 'running' | 'cancelling' | 'success' | 'error' | 'cancelled'`，同步更新 `panel.dataset.status`、`aria-busy`、禁用态及按钮修饰类（`lt-btn--success` / `lt-btn--error`）。
 - **可视化进度 (`updateProgress`)**：安全归一化分子/分母与百分比，更新进度条宽度与 `role="progressbar"` 的 ARIA 属性，支持可选 `etaSeconds` 格式化。
 - **节流合批日志 (`addMessage` / `flush` / `clearMessages`)**：
@@ -32,7 +32,7 @@ src/ui/
 - **生命周期 (`destroy`)**：幂等清理定时器、挂起的确认 Promise、动画定时器与全部事件监听，并移除宿主元素。
 
 ### `UICreator`
-- `createPanel()`：创建挂载 `data-led-torrent-root="true"` 的宿主 `div` 与 `open` 模式 `shadowRoot`，通过 `import panelStyles from '@/styles/led-torrent.scss?inline'` 将编译后的 CSS 写入 `<style>` 节点，并构建包含标题栏（透明度/清空/折叠按钮）、主/停止按钮、节奏切换器、进度区、确认卡片、统计摘要与日志区的完整紧凑无障碍面板。
+- `createPanel()`：创建挂载 `data-led-torrent-root="true"` 的宿主 `div` 与 `open` 模式 `shadowRoot`，通过 `import panelStyles from '@/styles/led-torrent.scss?inline'` 将编译后的 CSS 写入 `<style>` 节点，并构建包含标题栏（设/清/折叠按钮）、主/停止按钮、节奏切换器、统一设置视图、进度区、确认卡片、统计摘要与日志区的完整紧凑无障碍面板。
 - `createMessageItem(text, level, animated)`：构建带语义级别样式（`info` / `success` / `warning` / `error`）的日志项。
 
 ### `ButtonAnimator`

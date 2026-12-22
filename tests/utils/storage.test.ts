@@ -1,14 +1,25 @@
 /*
- * @Description: 跨站点持久化存储工具单元测试
+ * @Description: 跨站点持久化存储、多标签页监听与油猴菜单单元测试
  */
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import { getPersistedValue, setPersistedValue } from '@/utils/storage'
+import {
+  getPersistedValue,
+  registerMenuCommand,
+  setPersistedValue,
+  watchPersistedValue,
+} from '@/utils/storage'
 
 interface GMGlobal {
   GM_getValue?: <T>(key: string, defaultValue?: T) => T
   GM_setValue?: (key: string, value: unknown) => void
+  GM_addValueChangeListener?: (
+    key: string,
+    listener: (name: string, oldValue: unknown, newValue: unknown, remote: boolean) => void,
+  ) => string | number
+  GM_removeValueChangeListener?: (listenerId: string | number) => void
+  GM_registerMenuCommand?: (caption: string, onClick: () => void) => string | number
 }
 
 function getGMGlobal(): GMGlobal {
@@ -18,13 +29,21 @@ function getGMGlobal(): GMGlobal {
 describe('utils - storage', () => {
   beforeEach(() => {
     globalThis.localStorage.clear()
-    delete getGMGlobal().GM_getValue
-    delete getGMGlobal().GM_setValue
+    const g = getGMGlobal()
+    delete g.GM_getValue
+    delete g.GM_setValue
+    delete g.GM_addValueChangeListener
+    delete g.GM_removeValueChangeListener
+    delete g.GM_registerMenuCommand
   })
 
   afterEach(() => {
-    delete getGMGlobal().GM_getValue
-    delete getGMGlobal().GM_setValue
+    const g = getGMGlobal()
+    delete g.GM_getValue
+    delete g.GM_setValue
+    delete g.GM_addValueChangeListener
+    delete g.GM_removeValueChangeListener
+    delete g.GM_registerMenuCommand
     vi.restoreAllMocks()
   })
 
@@ -50,9 +69,9 @@ describe('utils - storage', () => {
 
   it('gM 未命中时平滑回退读取旧 localStorage 纯字符串或 JSON 值', () => {
     const store = new Map<string, unknown>()
-    getGMGlobal().GM_getValue = <T>(key: string, fallback?: T): T => (
-      store.has(key) ? store.get(key) as T : fallback as T
-    )
+    getGMGlobal().GM_getValue = ((key: string, fallback?: unknown) => (
+      store.has(key) ? store.get(key) : fallback
+    )) as GMGlobal['GM_getValue']
 
     globalThis.localStorage.setItem('led-torrent:speed-mode:claim', 'fast')
     globalThis.localStorage.setItem('led-torrent:panel-collapsed', 'true')
@@ -83,5 +102,40 @@ describe('utils - storage', () => {
 
     setPersistedValue('fallback-key', 'medium')
     expect(getPersistedValue('fallback-key', 'solid')).toBe('medium')
+  })
+
+  it('watchPersistedValue 支持监听跨标签页变更并清理监听器', () => {
+    let capturedListener: ((name: string, oldValue: unknown, newValue: unknown, remote: boolean) => void) | undefined
+    const removeMock = vi.fn()
+
+    getGMGlobal().GM_addValueChangeListener = vi.fn((_key, cb) => {
+      capturedListener = cb
+      return 'listener-1'
+    })
+    getGMGlobal().GM_removeValueChangeListener = removeMock
+
+    const onChange = vi.fn()
+    const stop = watchPersistedValue<{ opacity: number }>('settings', onChange)
+
+    capturedListener?.('settings', { opacity: 100 }, { opacity: 35 }, true)
+    expect(onChange).toHaveBeenCalledWith({ opacity: 35 })
+
+    // undefined 不应触发回调
+    capturedListener?.('settings', { opacity: 35 }, undefined, true)
+    expect(onChange).toHaveBeenCalledTimes(1)
+
+    stop()
+    expect(removeMock).toHaveBeenCalledWith('listener-1')
+  })
+
+  it('registerMenuCommand 安全调用 GM_registerMenuCommand 并在缺失/异常时静默忽略', () => {
+    expect(() => registerMenuCommand('菜单', vi.fn())).not.toThrow()
+
+    const registerMock = vi.fn(() => 'menu-1')
+    getGMGlobal().GM_registerMenuCommand = registerMock
+    const onClick = vi.fn()
+
+    registerMenuCommand('⚙️ 设置', onClick)
+    expect(registerMock).toHaveBeenCalledWith('⚙️ 设置', onClick)
   })
 })

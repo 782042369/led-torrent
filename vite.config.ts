@@ -33,6 +33,9 @@ export default defineConfig({
         grant: [
           'GM_getValue',
           'GM_setValue',
+          'GM_addValueChangeListener',
+          'GM_removeValueChangeListener',
+          'GM_registerMenuCommand',
         ],
         description:
           '努力支持多个站点一键领种、一键放弃本人没在做种的种子（慎用、测试可用）',

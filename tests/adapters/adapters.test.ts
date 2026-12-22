@@ -15,6 +15,7 @@ import {
   SpringSiteAdapter,
 } from '@/adapters'
 import { HttpError } from '@/core'
+import { DEFAULT_USER_SETTINGS } from '@/ui'
 
 function createMockUI() {
   const messages: Array<{ message: string, level: string }> = []
@@ -47,9 +48,12 @@ function createMockUI() {
     isCollapsed: vi.fn(() => false),
     setCollapsed: vi.fn(),
     onCollapsedChange: vi.fn(),
-    getOpacity: vi.fn(() => 'solid' as const),
-    setOpacity: vi.fn(),
-    onOpacityChange: vi.fn(),
+    getSettings: vi.fn(() => ({ ...DEFAULT_USER_SETTINGS })),
+    applySettings: vi.fn(),
+    onSettingsChange: vi.fn(),
+    openSettings: vi.fn(),
+    closeSettings: vi.fn(),
+    onDestroy: vi.fn(),
     requestConfirm: vi.fn(async () => true),
     getButton: vi.fn(() => document.createElement('button')),
     getHost: vi.fn(() => document.createElement('div')),

@@ -1,10 +1,19 @@
 /*
- * @Description: Shadow DOM UI 组件（UIManager / UICreator / ButtonAnimator）
+ * @Description: Shadow DOM UI 组件（UIManager / UICreator / ButtonAnimator / 统一设置中心）
  */
 
 import panelStyles from '@/styles/led-torrent.scss?inline'
 
-import type { ConfirmOptions, IUIManager, LogLevel, PanelOpacity, SpeedMode, UIPanelElements, UIStatus } from './types'
+import type {
+  ConfirmOptions,
+  IUIManager,
+  LogLevel,
+  PanelSize,
+  SpeedMode,
+  UIPanelElements,
+  UIStatus,
+  UserSettings,
+} from './types'
 
 export const DEFAULT_MAX_LOG_ITEMS = 200
 
@@ -15,6 +24,9 @@ const ANIMATED_ITEM_THRESHOLD = 10
 const AUTO_SCROLL_THRESHOLD_PX = 24
 const ANIMATION_DURATION_MS = 750
 const ANIMATE_CLASS = 'lt-btn--animate'
+const MIN_OPACITY = 20
+const MAX_OPACITY = 100
+const OPACITY_PREVIEW_MS = 900
 
 const BUSY_STATUSES: ReadonlySet<UIStatus> = new Set(['loading', 'running', 'cancelling'])
 
@@ -24,27 +36,60 @@ const SPEED_MODE_OPTIONS: ReadonlyArray<{ mode: SpeedMode, label: string, title:
   { mode: 'fast', label: '极速', title: '5 并发 · 快速拟人 + 自动降速（约 240 次/分）' },
 ]
 
-const OPACITY_CYCLE: readonly PanelOpacity[] = ['solid', 'medium', 'low']
+const PANEL_SIZE_OPTIONS: ReadonlyArray<{ size: PanelSize, label: string, title: string }> = [
+  { size: 'mini', label: '迷你', title: '最紧凑（折叠态仅留状态点与 +）' },
+  { size: 'compact', label: '紧凑', title: '推荐宽度，遮挡较少' },
+  { size: 'normal', label: '标准', title: '更宽的日志与文字空间' },
+]
 
-const OPACITY_CONFIG: Readonly<Record<PanelOpacity, { cssValue: string, label: string, title: string, active: boolean }>> = {
-  solid: {
-    cssValue: '1',
-    label: '透',
-    title: '当前：不透明（点击切换 65% 半透明）',
-    active: false,
-  },
-  medium: {
-    cssValue: '0.65',
-    label: '65%',
-    title: '当前：65% 半透明，悬停恢复清晰（点击切换 35%）',
-    active: true,
-  },
-  low: {
-    cssValue: '0.35',
-    label: '35%',
-    title: '当前：35% 半透明，悬停恢复清晰（点击恢复不透明）',
-    active: true,
-  },
+const OPACITY_PRESETS: readonly number[] = [30, 60, 100]
+
+export const DEFAULT_USER_SETTINGS: Readonly<UserSettings> = {
+  collapsed: false,
+  opacity: 100,
+  hoverRestoreOpacity: true,
+  panelSize: 'compact',
+  claimSpeedMode: 'balanced',
+  abandonSpeedMode: 'safe',
+}
+
+function isValidSpeedMode(value: unknown): value is SpeedMode {
+  return value === 'safe' || value === 'balanced' || value === 'fast'
+}
+
+function isValidPanelSize(value: unknown): value is PanelSize {
+  return value === 'mini' || value === 'compact' || value === 'normal'
+}
+
+function clampOpacity(value: unknown, fallback: number): number {
+  if (typeof value === 'number' && Number.isFinite(value)) {
+    return Math.min(MAX_OPACITY, Math.max(MIN_OPACITY, Math.round(value)))
+  }
+  return fallback
+}
+
+/**
+ * 规范化任意来源的设置对象（非法字段回落默认值，透明度钳制到 20..100）
+ */
+export function normalizeUserSettings(input: unknown): UserSettings {
+  if (typeof input !== 'object' || input === null) {
+    return { ...DEFAULT_USER_SETTINGS }
+  }
+  const record = input as Record<string, unknown>
+  return {
+    collapsed: typeof record.collapsed === 'boolean' ? record.collapsed : DEFAULT_USER_SETTINGS.collapsed,
+    opacity: clampOpacity(record.opacity, DEFAULT_USER_SETTINGS.opacity),
+    hoverRestoreOpacity: typeof record.hoverRestoreOpacity === 'boolean'
+      ? record.hoverRestoreOpacity
+      : DEFAULT_USER_SETTINGS.hoverRestoreOpacity,
+    panelSize: isValidPanelSize(record.panelSize) ? record.panelSize : DEFAULT_USER_SETTINGS.panelSize,
+    claimSpeedMode: isValidSpeedMode(record.claimSpeedMode)
+      ? record.claimSpeedMode
+      : DEFAULT_USER_SETTINGS.claimSpeedMode,
+    abandonSpeedMode: isValidSpeedMode(record.abandonSpeedMode)
+      ? record.abandonSpeedMode
+      : DEFAULT_USER_SETTINGS.abandonSpeedMode,
+  }
 }
 
 /**
@@ -70,36 +115,95 @@ interface QueuedLogEntry {
 
 /**
  * UI 管理器
- * 基于 Shadow DOM 管理操作面板状态、进度、确认框、统计摘要与节流批量日志
+ * 基于 Shadow DOM 管理操作面板状态、进度、确认框、统一设置与节流批量日志
  */
 export class UIManager implements IUIManager {
   private readonly elements: UIPanelElements
   private readonly maxLogItems: number
   private messageQueue: QueuedLogEntry[] = []
   private updateTimer: number | null = null
+  private previewTimer: number | null = null
   private trimmedCount = 0
-  private collapsed = false
+  private settings: UserSettings = { ...DEFAULT_USER_SETTINGS }
+  private settingsOpen = false
+  private settingsChangeHandler: ((settings: UserSettings) => void) | null = null
   private collapsedChangeHandler: ((collapsed: boolean) => void) | null = null
-  private opacity: PanelOpacity = 'solid'
-  private opacityChangeHandler: ((opacity: PanelOpacity) => void) | null = null
+  private destroyHandlers: Array<() => void> = []
   private destroyed = false
   private cancelHandler: (() => void) | null = null
   private pendingConfirmResolve: ((confirmed: boolean) => void) | null = null
   private speedMode: SpeedMode = 'balanced'
   private speedModeChangeHandler: ((mode: SpeedMode) => void) | null = null
   private readonly speedButtonHandlers: Record<SpeedMode, () => void>
+  private readonly sizeButtonHandlers: Record<PanelSize, () => void>
+  private readonly claimSpeedButtonHandlers: Record<SpeedMode, () => void>
+  private readonly abandonSpeedButtonHandlers: Record<SpeedMode, () => void>
+  private readonly opacityPresetHandlers: Map<HTMLButtonElement, () => void> = new Map()
 
-  private readonly onCollapseClick = (): void => {
-    const next = !this.collapsed
-    this.setCollapsed(next)
-    this.collapsedChangeHandler?.(next)
+  private readonly onSettingsButtonClick = (): void => {
+    if (this.settingsOpen) {
+      this.closeSettings()
+    }
+    else {
+      this.openSettings()
+    }
   }
 
-  private readonly onOpacityClick = (): void => {
-    const currentIndex = OPACITY_CYCLE.indexOf(this.opacity)
-    const next = OPACITY_CYCLE[(currentIndex + 1) % OPACITY_CYCLE.length] ?? 'solid'
-    this.setOpacity(next)
-    this.opacityChangeHandler?.(next)
+  private readonly onSettingsCloseClick = (): void => {
+    this.closeSettings()
+  }
+
+  private readonly onSettingsResetClick = (): void => {
+    if (this.destroyed) {
+      return
+    }
+    this.settings = { ...DEFAULT_USER_SETTINGS }
+    this.applySettingsToDOM()
+    this.emitSettingsChange()
+  }
+
+  private readonly onSettingsKeyDown = (event: KeyboardEvent): void => {
+    if (event.key === 'Escape' && this.settingsOpen) {
+      event.stopPropagation()
+      this.closeSettings()
+    }
+  }
+
+  private readonly onOpacityRangeInput = (): void => {
+    if (this.destroyed) {
+      return
+    }
+    const next = clampOpacity(Number(this.elements.opacityRange.value), this.settings.opacity)
+    this.settings.opacity = next
+    this.applyOpacityToDOM()
+    this.triggerOpacityPreview()
+    this.emitSettingsChange()
+  }
+
+  private readonly onHoverRestoreChange = (): void => {
+    if (this.destroyed) {
+      return
+    }
+    this.settings.hoverRestoreOpacity = this.elements.hoverRestoreCheckbox.checked
+    this.applyOpacityToDOM()
+    this.emitSettingsChange()
+  }
+
+  private readonly onCollapsedCheckboxChange = (): void => {
+    if (this.destroyed) {
+      return
+    }
+    const next = this.elements.collapsedCheckbox.checked
+    this.setCollapsed(next)
+    this.collapsedChangeHandler?.(next)
+    this.emitSettingsChange()
+  }
+
+  private readonly onCollapseClick = (): void => {
+    const next = !this.settings.collapsed
+    this.setCollapsed(next)
+    this.collapsedChangeHandler?.(next)
+    this.emitSettingsChange()
   }
 
   private readonly onClearClick = (): void => {
@@ -138,7 +242,31 @@ export class UIManager implements IUIManager {
       fast: () => this.selectSpeedMode('fast'),
     }
 
-    this.elements.opacityButton.addEventListener('click', this.onOpacityClick)
+    this.sizeButtonHandlers = {
+      mini: () => this.updateSetting('panelSize', 'mini'),
+      compact: () => this.updateSetting('panelSize', 'compact'),
+      normal: () => this.updateSetting('panelSize', 'normal'),
+    }
+
+    this.claimSpeedButtonHandlers = {
+      safe: () => this.updateSetting('claimSpeedMode', 'safe'),
+      balanced: () => this.updateSetting('claimSpeedMode', 'balanced'),
+      fast: () => this.updateSetting('claimSpeedMode', 'fast'),
+    }
+
+    this.abandonSpeedButtonHandlers = {
+      safe: () => this.updateSetting('abandonSpeedMode', 'safe'),
+      balanced: () => this.updateSetting('abandonSpeedMode', 'balanced'),
+      fast: () => this.updateSetting('abandonSpeedMode', 'fast'),
+    }
+
+    this.elements.settingsButton.addEventListener('click', this.onSettingsButtonClick)
+    this.elements.settingsCloseButton.addEventListener('click', this.onSettingsCloseClick)
+    this.elements.settingsResetButton.addEventListener('click', this.onSettingsResetClick)
+    this.elements.settingsContainer.addEventListener('keydown', this.onSettingsKeyDown)
+    this.elements.opacityRange.addEventListener('input', this.onOpacityRangeInput)
+    this.elements.hoverRestoreCheckbox.addEventListener('change', this.onHoverRestoreChange)
+    this.elements.collapsedCheckbox.addEventListener('change', this.onCollapsedCheckboxChange)
     this.elements.collapseButton.addEventListener('click', this.onCollapseClick)
     this.elements.clearButton.addEventListener('click', this.onClearClick)
     this.elements.cancelButton.addEventListener('click', this.onCancelClick)
@@ -148,9 +276,30 @@ export class UIManager implements IUIManager {
 
     for (const option of SPEED_MODE_OPTIONS) {
       this.elements.speedButtons[option.mode].addEventListener('click', this.speedButtonHandlers[option.mode])
+      this.elements.claimSpeedButtons[option.mode].addEventListener('click', this.claimSpeedButtonHandlers[option.mode])
+      this.elements.abandonSpeedButtons[option.mode].addEventListener('click', this.abandonSpeedButtonHandlers[option.mode])
     }
+
+    for (const option of PANEL_SIZE_OPTIONS) {
+      this.elements.sizeButtons[option.size].addEventListener('click', this.sizeButtonHandlers[option.size])
+    }
+
+    for (const preset of this.elements.opacityPresetButtons) {
+      const handler = () => {
+        if (this.destroyed) {
+          return
+        }
+        this.settings.opacity = preset.value
+        this.applyOpacityToDOM()
+        this.triggerOpacityPreview()
+        this.emitSettingsChange()
+      }
+      this.opacityPresetHandlers.set(preset.button, handler)
+      preset.button.addEventListener('click', handler)
+    }
+
+    this.applySettingsToDOM()
     this.applySpeedModeUI()
-    this.applyOpacityUI()
   }
 
   /**
@@ -331,20 +480,15 @@ export class UIManager implements IUIManager {
    * 获取当前是否处于折叠状态
    */
   isCollapsed(): boolean {
-    return this.collapsed
+    return this.settings.collapsed
   }
 
   /**
-   * 设置折叠状态（不触发 onCollapsedChange 回调）
+   * 设置折叠状态（不触发 onCollapsedChange / onSettingsChange 回调）
    */
   setCollapsed(collapsed: boolean): void {
-    this.collapsed = collapsed
-    const { panel, collapseButton } = this.elements
-    panel.classList.toggle('lt-panel--collapsed', collapsed)
-    collapseButton.setAttribute('aria-expanded', String(!collapsed))
-    collapseButton.setAttribute('aria-label', collapsed ? '展开面板' : '折叠面板')
-    collapseButton.title = collapsed ? '展开面板' : '折叠面板'
-    collapseButton.textContent = collapsed ? '+' : '−'
+    this.settings.collapsed = collapsed
+    this.applyCollapsedToDOM()
   }
 
   /**
@@ -355,25 +499,67 @@ export class UIManager implements IUIManager {
   }
 
   /**
-   * 获取当前面板透明度档位
+   * 获取当前统一设置快照
    */
-  getOpacity(): PanelOpacity {
-    return this.opacity
+  getSettings(): UserSettings {
+    return { ...this.settings }
   }
 
   /**
-   * 设置面板透明度档位（不触发 onOpacityChange 回调）
+   * 将统一设置应用到面板（不触发 onSettingsChange 回调）
    */
-  setOpacity(opacity: PanelOpacity): void {
-    this.opacity = opacity
-    this.applyOpacityUI()
+  applySettings(settings: UserSettings): void {
+    this.settings = normalizeUserSettings(settings)
+    this.applySettingsToDOM()
   }
 
   /**
-   * 监听用户点击切换透明度档位
+   * 监听统一设置变更
    */
-  onOpacityChange(handler: ((opacity: PanelOpacity) => void) | null): void {
-    this.opacityChangeHandler = handler
+  onSettingsChange(handler: ((settings: UserSettings) => void) | null): void {
+    this.settingsChangeHandler = handler
+  }
+
+  /**
+   * 展开面板并打开统一设置视图
+   */
+  openSettings(): void {
+    if (this.destroyed) {
+      return
+    }
+    if (this.settings.collapsed) {
+      this.settings.collapsed = false
+      this.applyCollapsedToDOM()
+    }
+    this.settingsOpen = true
+    this.elements.settingsContainer.hidden = false
+    this.elements.panel.dataset.settingsOpen = 'true'
+    this.elements.settingsButton.classList.add('lt-icon-btn--active')
+    this.elements.settingsButton.setAttribute('aria-expanded', 'true')
+    this.elements.opacityRange.focus()
+  }
+
+  /**
+   * 关闭统一设置视图
+   */
+  closeSettings(): void {
+    this.settingsOpen = false
+    this.clearOpacityPreview()
+    this.elements.settingsContainer.hidden = true
+    delete this.elements.panel.dataset.settingsOpen
+    this.elements.settingsButton.classList.remove('lt-icon-btn--active')
+    this.elements.settingsButton.setAttribute('aria-expanded', 'false')
+  }
+
+  /**
+   * 注册销毁时的外部清理回调
+   */
+  onDestroy(handler: () => void): void {
+    if (this.destroyed) {
+      handler()
+      return
+    }
+    this.destroyHandlers.push(handler)
   }
 
   /**
@@ -388,7 +574,7 @@ export class UIManager implements IUIManager {
       this.resolvePendingConfirm(false)
     }
 
-    if (this.collapsed) {
+    if (this.settings.collapsed) {
       this.setCollapsed(false)
     }
 
@@ -443,18 +629,25 @@ export class UIManager implements IUIManager {
       clearTimeout(this.updateTimer)
       this.updateTimer = null
     }
+    this.clearOpacityPreview()
 
     this.messageQueue = []
     this.resolvePendingConfirm(false)
     this.cancelHandler = null
     this.speedModeChangeHandler = null
     this.collapsedChangeHandler = null
-    this.opacityChangeHandler = null
+    this.settingsChangeHandler = null
 
     ButtonAnimator.cancel(this.elements.button)
     ButtonAnimator.cancel(this.elements.cancelButton)
 
-    this.elements.opacityButton.removeEventListener('click', this.onOpacityClick)
+    this.elements.settingsButton.removeEventListener('click', this.onSettingsButtonClick)
+    this.elements.settingsCloseButton.removeEventListener('click', this.onSettingsCloseClick)
+    this.elements.settingsResetButton.removeEventListener('click', this.onSettingsResetClick)
+    this.elements.settingsContainer.removeEventListener('keydown', this.onSettingsKeyDown)
+    this.elements.opacityRange.removeEventListener('input', this.onOpacityRangeInput)
+    this.elements.hoverRestoreCheckbox.removeEventListener('change', this.onHoverRestoreChange)
+    this.elements.collapsedCheckbox.removeEventListener('change', this.onCollapsedCheckboxChange)
     this.elements.collapseButton.removeEventListener('click', this.onCollapseClick)
     this.elements.clearButton.removeEventListener('click', this.onClearClick)
     this.elements.cancelButton.removeEventListener('click', this.onCancelClick)
@@ -464,6 +657,28 @@ export class UIManager implements IUIManager {
 
     for (const option of SPEED_MODE_OPTIONS) {
       this.elements.speedButtons[option.mode].removeEventListener('click', this.speedButtonHandlers[option.mode])
+      this.elements.claimSpeedButtons[option.mode].removeEventListener('click', this.claimSpeedButtonHandlers[option.mode])
+      this.elements.abandonSpeedButtons[option.mode].removeEventListener('click', this.abandonSpeedButtonHandlers[option.mode])
+    }
+
+    for (const option of PANEL_SIZE_OPTIONS) {
+      this.elements.sizeButtons[option.size].removeEventListener('click', this.sizeButtonHandlers[option.size])
+    }
+
+    for (const [btn, handler] of this.opacityPresetHandlers) {
+      btn.removeEventListener('click', handler)
+    }
+    this.opacityPresetHandlers.clear()
+
+    const handlers = this.destroyHandlers
+    this.destroyHandlers = []
+    for (const handler of handlers) {
+      try {
+        handler()
+      }
+      catch {
+        // 忽略外部销毁回调异常
+      }
     }
 
     this.elements.host.remove()
@@ -526,6 +741,90 @@ export class UIManager implements IUIManager {
     }
   }
 
+  private updateSetting<K extends keyof UserSettings>(key: K, value: UserSettings[K]): void {
+    if (this.destroyed || this.settings[key] === value) {
+      return
+    }
+    this.settings[key] = value
+    this.applySettingsToDOM()
+    this.emitSettingsChange()
+  }
+
+  private emitSettingsChange(): void {
+    this.settingsChangeHandler?.(this.getSettings())
+  }
+
+  private applySettingsToDOM(): void {
+    this.applyCollapsedToDOM()
+    this.applyOpacityToDOM()
+    this.elements.panel.dataset.size = this.settings.panelSize
+    this.elements.hoverRestoreCheckbox.checked = this.settings.hoverRestoreOpacity
+    this.elements.collapsedCheckbox.checked = this.settings.collapsed
+
+    for (const option of PANEL_SIZE_OPTIONS) {
+      const btn = this.elements.sizeButtons[option.size]
+      const active = option.size === this.settings.panelSize
+      btn.setAttribute('aria-checked', String(active))
+      btn.classList.toggle('lt-settings-seg-btn--active', active)
+    }
+
+    for (const option of SPEED_MODE_OPTIONS) {
+      const claimBtn = this.elements.claimSpeedButtons[option.mode]
+      const claimActive = option.mode === this.settings.claimSpeedMode
+      claimBtn.setAttribute('aria-checked', String(claimActive))
+      claimBtn.classList.toggle('lt-settings-seg-btn--active', claimActive)
+
+      const abandonBtn = this.elements.abandonSpeedButtons[option.mode]
+      const abandonActive = option.mode === this.settings.abandonSpeedMode
+      abandonBtn.setAttribute('aria-checked', String(abandonActive))
+      abandonBtn.classList.toggle('lt-settings-seg-btn--active', abandonActive)
+    }
+  }
+
+  private applyCollapsedToDOM(): void {
+    const { panel, collapseButton, collapsedCheckbox } = this.elements
+    const collapsed = this.settings.collapsed
+    panel.classList.toggle('lt-panel--collapsed', collapsed)
+    collapseButton.setAttribute('aria-expanded', String(!collapsed))
+    collapseButton.setAttribute('aria-label', collapsed ? '展开面板' : '折叠面板')
+    collapseButton.title = collapsed ? '展开面板' : '折叠面板'
+    collapseButton.textContent = collapsed ? '+' : '−'
+    collapsedCheckbox.checked = collapsed
+  }
+
+  private applyOpacityToDOM(): void {
+    const { panel, opacityRange, opacityValueEl, opacityPresetButtons } = this.elements
+    const percent = clampOpacity(this.settings.opacity, DEFAULT_USER_SETTINGS.opacity)
+    this.settings.opacity = percent
+    panel.style.setProperty('--lt-idle-opacity', String(percent / 100))
+    panel.dataset.hoverRestore = String(this.settings.hoverRestoreOpacity)
+    opacityRange.value = String(percent)
+    opacityValueEl.textContent = `${percent}%`
+
+    for (const preset of opacityPresetButtons) {
+      const active = preset.value === percent
+      preset.button.setAttribute('aria-pressed', String(active))
+      preset.button.classList.toggle('lt-settings-seg-btn--active', active)
+    }
+  }
+
+  private triggerOpacityPreview(): void {
+    this.clearOpacityPreview()
+    this.elements.panel.dataset.previewOpacity = 'true'
+    this.previewTimer = window.setTimeout(() => {
+      this.previewTimer = null
+      delete this.elements.panel.dataset.previewOpacity
+    }, OPACITY_PREVIEW_MS)
+  }
+
+  private clearOpacityPreview(): void {
+    if (this.previewTimer !== null) {
+      clearTimeout(this.previewTimer)
+      this.previewTimer = null
+    }
+    delete this.elements.panel.dataset.previewOpacity
+  }
+
   private selectSpeedMode(mode: SpeedMode): void {
     if (this.destroyed || this.elements.speedButtons[mode].disabled) {
       return
@@ -547,18 +846,6 @@ export class UIManager implements IUIManager {
     }
   }
 
-  private applyOpacityUI(): void {
-    const config = OPACITY_CONFIG[this.opacity]
-    const { panel, opacityButton } = this.elements
-    panel.style.setProperty('--lt-idle-opacity', config.cssValue)
-    panel.dataset.opacity = this.opacity
-    opacityButton.textContent = config.label
-    opacityButton.title = config.title
-    opacityButton.setAttribute('aria-label', config.title)
-    opacityButton.setAttribute('aria-pressed', String(config.active))
-    opacityButton.classList.toggle('lt-icon-btn--active', config.active)
-  }
-
   private resolvePendingConfirm(confirmed: boolean): void {
     const resolve = this.pendingConfirmResolve
     this.pendingConfirmResolve = null
@@ -568,6 +855,31 @@ export class UIManager implements IUIManager {
       resolve(confirmed)
     }
   }
+}
+
+function createSegmentedSpeedGroup(
+  ariaLabel: string,
+  datasetKey: string,
+): { group: HTMLDivElement, buttons: Record<SpeedMode, HTMLButtonElement> } {
+  const group = document.createElement('div')
+  group.className = 'lt-settings-segmented'
+  group.setAttribute('role', 'radiogroup')
+  group.setAttribute('aria-label', ariaLabel)
+
+  const buttons = {} as Record<SpeedMode, HTMLButtonElement>
+  for (const option of SPEED_MODE_OPTIONS) {
+    const btn = document.createElement('button')
+    btn.type = 'button'
+    btn.className = 'lt-settings-seg-btn'
+    btn.setAttribute('role', 'radio')
+    btn.setAttribute('aria-checked', 'false')
+    btn.dataset[datasetKey] = option.mode
+    btn.title = option.title
+    btn.textContent = option.label
+    buttons[option.mode] = btn
+    group.appendChild(btn)
+  }
+  return { group, buttons }
 }
 
 /**
@@ -590,6 +902,8 @@ export class UICreator {
     const panel = document.createElement('section')
     panel.className = 'lt-panel'
     panel.dataset.status = 'idle'
+    panel.dataset.size = DEFAULT_USER_SETTINGS.panelSize
+    panel.dataset.hoverRestore = String(DEFAULT_USER_SETTINGS.hoverRestoreOpacity)
     panel.setAttribute('role', 'region')
     panel.setAttribute('aria-label', 'LED Torrent 操作面板')
 
@@ -614,14 +928,14 @@ export class UICreator {
     const headerActions = document.createElement('div')
     headerActions.className = 'lt-header-actions'
 
-    const opacityButton = document.createElement('button')
-    opacityButton.type = 'button'
-    opacityButton.className = 'lt-icon-btn'
-    opacityButton.dataset.action = 'opacity'
-    opacityButton.setAttribute('aria-label', OPACITY_CONFIG.solid.title)
-    opacityButton.setAttribute('aria-pressed', 'false')
-    opacityButton.title = OPACITY_CONFIG.solid.title
-    opacityButton.textContent = OPACITY_CONFIG.solid.label
+    const settingsButton = document.createElement('button')
+    settingsButton.type = 'button'
+    settingsButton.className = 'lt-icon-btn'
+    settingsButton.dataset.action = 'settings'
+    settingsButton.setAttribute('aria-label', '统一设置')
+    settingsButton.setAttribute('aria-expanded', 'false')
+    settingsButton.title = '统一设置（透明度、折叠记忆、尺寸与默认节奏）'
+    settingsButton.textContent = '设'
 
     const clearButton = document.createElement('button')
     clearButton.type = 'button'
@@ -633,12 +947,13 @@ export class UICreator {
     const collapseButton = document.createElement('button')
     collapseButton.type = 'button'
     collapseButton.className = 'lt-icon-btn'
+    collapseButton.dataset.action = 'collapse'
     collapseButton.setAttribute('aria-label', '折叠面板')
     collapseButton.setAttribute('aria-expanded', 'true')
     collapseButton.title = '折叠面板'
     collapseButton.textContent = '−'
 
-    headerActions.appendChild(opacityButton)
+    headerActions.appendChild(settingsButton)
     headerActions.appendChild(clearButton)
     headerActions.appendChild(collapseButton)
     header.appendChild(titleGroup)
@@ -697,6 +1012,170 @@ export class UICreator {
 
     speedControl.appendChild(speedLabel)
     speedControl.appendChild(speedGroup)
+
+    // Unified settings drawer
+    const settingsContainer = document.createElement('div')
+    settingsContainer.className = 'lt-settings'
+    settingsContainer.hidden = true
+    settingsContainer.setAttribute('role', 'dialog')
+    settingsContainer.setAttribute('aria-modal', 'false')
+    settingsContainer.setAttribute('aria-label', '统一设置')
+
+    const settingsHeader = document.createElement('div')
+    settingsHeader.className = 'lt-settings-header'
+
+    const settingsTitle = document.createElement('p')
+    settingsTitle.className = 'lt-settings-title'
+    settingsTitle.textContent = '统一设置 · 全站同步'
+
+    const settingsCloseButton = document.createElement('button')
+    settingsCloseButton.type = 'button'
+    settingsCloseButton.className = 'lt-text-btn'
+    settingsCloseButton.dataset.action = 'close-settings'
+    settingsCloseButton.textContent = '完成'
+
+    settingsHeader.appendChild(settingsTitle)
+    settingsHeader.appendChild(settingsCloseButton)
+
+    // Opacity row
+    const opacityRow = document.createElement('div')
+    opacityRow.className = 'lt-settings-row'
+
+    const opacityLabelRow = document.createElement('div')
+    opacityLabelRow.className = 'lt-settings-label-row'
+
+    const opacityLabel = document.createElement('label')
+    opacityLabel.className = 'lt-settings-label'
+    opacityLabel.htmlFor = 'lt-opacity-range'
+    opacityLabel.textContent = '面板透明度'
+
+    const opacityValueEl = document.createElement('span')
+    opacityValueEl.className = 'lt-settings-value'
+    opacityValueEl.textContent = `${DEFAULT_USER_SETTINGS.opacity}%`
+
+    opacityLabelRow.appendChild(opacityLabel)
+    opacityLabelRow.appendChild(opacityValueEl)
+
+    const opacityRange = document.createElement('input')
+    opacityRange.id = 'lt-opacity-range'
+    opacityRange.type = 'range'
+    opacityRange.className = 'lt-settings-range'
+    opacityRange.min = String(MIN_OPACITY)
+    opacityRange.max = String(MAX_OPACITY)
+    opacityRange.step = '5'
+    opacityRange.value = String(DEFAULT_USER_SETTINGS.opacity)
+
+    const opacityPresetsEl = document.createElement('div')
+    opacityPresetsEl.className = 'lt-settings-presets'
+
+    const opacityPresetButtons = OPACITY_PRESETS.map((value) => {
+      const presetBtn = document.createElement('button')
+      presetBtn.type = 'button'
+      presetBtn.className = 'lt-settings-seg-btn'
+      presetBtn.dataset.opacityPreset = String(value)
+      presetBtn.setAttribute('aria-pressed', 'false')
+      presetBtn.textContent = `${value}%`
+      opacityPresetsEl.appendChild(presetBtn)
+      return { value, button: presetBtn }
+    })
+
+    opacityRow.appendChild(opacityLabelRow)
+    opacityRow.appendChild(opacityRange)
+    opacityRow.appendChild(opacityPresetsEl)
+
+    // Toggle: hover restore opacity
+    const hoverRestoreLabel = document.createElement('label')
+    hoverRestoreLabel.className = 'lt-settings-toggle'
+    const hoverRestoreText = document.createElement('span')
+    hoverRestoreText.textContent = '悬停时自动恢复清晰'
+    const hoverRestoreCheckbox = document.createElement('input')
+    hoverRestoreCheckbox.type = 'checkbox'
+    hoverRestoreCheckbox.dataset.setting = 'hoverRestoreOpacity'
+    hoverRestoreCheckbox.checked = DEFAULT_USER_SETTINGS.hoverRestoreOpacity
+    hoverRestoreLabel.appendChild(hoverRestoreText)
+    hoverRestoreLabel.appendChild(hoverRestoreCheckbox)
+
+    // Toggle: default collapsed
+    const collapsedLabel = document.createElement('label')
+    collapsedLabel.className = 'lt-settings-toggle'
+    const collapsedText = document.createElement('span')
+    collapsedText.textContent = '跨站默认折叠面板'
+    const collapsedCheckbox = document.createElement('input')
+    collapsedCheckbox.type = 'checkbox'
+    collapsedCheckbox.dataset.setting = 'collapsed'
+    collapsedCheckbox.checked = DEFAULT_USER_SETTINGS.collapsed
+    collapsedLabel.appendChild(collapsedText)
+    collapsedLabel.appendChild(collapsedCheckbox)
+
+    // Panel size row
+    const sizeRow = document.createElement('div')
+    sizeRow.className = 'lt-settings-row'
+    const sizeLabel = document.createElement('span')
+    sizeLabel.className = 'lt-settings-label'
+    sizeLabel.textContent = '面板尺寸'
+    const sizeGroup = document.createElement('div')
+    sizeGroup.className = 'lt-settings-segmented'
+    sizeGroup.setAttribute('role', 'radiogroup')
+    sizeGroup.setAttribute('aria-label', '面板尺寸')
+
+    const sizeButtons = {} as Record<PanelSize, HTMLButtonElement>
+    for (const option of PANEL_SIZE_OPTIONS) {
+      const btn = document.createElement('button')
+      btn.type = 'button'
+      btn.className = 'lt-settings-seg-btn'
+      btn.setAttribute('role', 'radio')
+      btn.setAttribute('aria-checked', 'false')
+      btn.dataset.panelSize = option.size
+      btn.title = option.title
+      btn.textContent = option.label
+      sizeButtons[option.size] = btn
+      sizeGroup.appendChild(btn)
+    }
+    sizeRow.appendChild(sizeLabel)
+    sizeRow.appendChild(sizeGroup)
+
+    // Default claim speed
+    const claimSpeedRow = document.createElement('div')
+    claimSpeedRow.className = 'lt-settings-row'
+    const claimSpeedLabel = document.createElement('span')
+    claimSpeedLabel.className = 'lt-settings-label'
+    claimSpeedLabel.textContent = '默认领种节奏'
+    const { group: claimSpeedGroup, buttons: claimSpeedButtons } = createSegmentedSpeedGroup('默认领种节奏', 'claimSpeed')
+    claimSpeedRow.appendChild(claimSpeedLabel)
+    claimSpeedRow.appendChild(claimSpeedGroup)
+
+    // Default abandon speed
+    const abandonSpeedRow = document.createElement('div')
+    abandonSpeedRow.className = 'lt-settings-row'
+    const abandonSpeedLabel = document.createElement('span')
+    abandonSpeedLabel.className = 'lt-settings-label'
+    abandonSpeedLabel.textContent = '默认弃种节奏'
+    const { group: abandonSpeedGroup, buttons: abandonSpeedButtons } = createSegmentedSpeedGroup('默认弃种节奏', 'abandonSpeed')
+    abandonSpeedRow.appendChild(abandonSpeedLabel)
+    abandonSpeedRow.appendChild(abandonSpeedGroup)
+
+    // Settings footer
+    const settingsFooter = document.createElement('div')
+    settingsFooter.className = 'lt-settings-footer'
+    const settingsNote = document.createElement('p')
+    settingsNote.className = 'lt-settings-note'
+    settingsNote.textContent = '经油猴存储跨站实时同步'
+    const settingsResetButton = document.createElement('button')
+    settingsResetButton.type = 'button'
+    settingsResetButton.className = 'lt-text-btn'
+    settingsResetButton.dataset.action = 'reset-settings'
+    settingsResetButton.textContent = '恢复默认'
+    settingsFooter.appendChild(settingsNote)
+    settingsFooter.appendChild(settingsResetButton)
+
+    settingsContainer.appendChild(settingsHeader)
+    settingsContainer.appendChild(opacityRow)
+    settingsContainer.appendChild(hoverRestoreLabel)
+    settingsContainer.appendChild(collapsedLabel)
+    settingsContainer.appendChild(sizeRow)
+    settingsContainer.appendChild(claimSpeedRow)
+    settingsContainer.appendChild(abandonSpeedRow)
+    settingsContainer.appendChild(settingsFooter)
 
     // Progress
     const progressContainer = document.createElement('div')
@@ -797,6 +1276,7 @@ export class UICreator {
 
     body.appendChild(actions)
     body.appendChild(speedControl)
+    body.appendChild(settingsContainer)
     body.appendChild(progressContainer)
     body.appendChild(confirmContainer)
     body.appendChild(statsList)
@@ -814,13 +1294,24 @@ export class UICreator {
       container: panel,
       panel,
       titleEl,
-      opacityButton,
+      settingsButton,
       collapseButton,
       clearButton,
       button,
       cancelButton,
       speedGroup,
       speedButtons,
+      settingsContainer,
+      opacityRange,
+      opacityValueEl,
+      opacityPresetButtons,
+      hoverRestoreCheckbox,
+      collapsedCheckbox,
+      sizeButtons,
+      claimSpeedButtons,
+      abandonSpeedButtons,
+      settingsResetButton,
+      settingsCloseButton,
       progressContainer,
       progressBar,
       progressFill,
