@@ -1,3 +1,10 @@
+# [1.10.0](https://github.com/782042369/led-torrent/compare/v1.9.0...v1.10.0) (2026-12-22)
+
+
+### Features
+
+* **ui:** add translucent opacity mode, compact layout and cross-site persistence ([#5](https://github.com/782042369/led-torrent/issues/5)) ([d841180](https://github.com/782042369/led-torrent/commit/d841180b6d0579eba40ebfe64c9a6b7d9fc636b5))
+
 # [1.9.0](https://github.com/782042369/led-torrent/compare/v1.8.7...v1.9.0) (2026-12-20)
 
 
