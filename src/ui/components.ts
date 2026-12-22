@@ -4,7 +4,7 @@
 
 import panelStyles from '@/styles/led-torrent.scss?inline'
 
-import type { ConfirmOptions, IUIManager, LogLevel, SpeedMode, UIPanelElements, UIStatus } from './types'
+import type { ConfirmOptions, IUIManager, LogLevel, PanelOpacity, SpeedMode, UIPanelElements, UIStatus } from './types'
 
 export const DEFAULT_MAX_LOG_ITEMS = 200
 
@@ -23,6 +23,29 @@ const SPEED_MODE_OPTIONS: ReadonlyArray<{ mode: SpeedMode, label: string, title:
   { mode: 'balanced', label: '均衡', title: '3 并发 · 拟人节奏 + 自动降速（约 135 次/分，推荐）' },
   { mode: 'fast', label: '极速', title: '5 并发 · 快速拟人 + 自动降速（约 240 次/分）' },
 ]
+
+const OPACITY_CYCLE: readonly PanelOpacity[] = ['solid', 'medium', 'low']
+
+const OPACITY_CONFIG: Readonly<Record<PanelOpacity, { cssValue: string, label: string, title: string, active: boolean }>> = {
+  solid: {
+    cssValue: '1',
+    label: '透',
+    title: '当前：不透明（点击切换 65% 半透明）',
+    active: false,
+  },
+  medium: {
+    cssValue: '0.65',
+    label: '65%',
+    title: '当前：65% 半透明，悬停恢复清晰（点击切换 35%）',
+    active: true,
+  },
+  low: {
+    cssValue: '0.35',
+    label: '35%',
+    title: '当前：35% 半透明，悬停恢复清晰（点击恢复不透明）',
+    active: true,
+  },
+}
 
 /**
  * 格式化预计剩余时间（ETA）
@@ -56,6 +79,9 @@ export class UIManager implements IUIManager {
   private updateTimer: number | null = null
   private trimmedCount = 0
   private collapsed = false
+  private collapsedChangeHandler: ((collapsed: boolean) => void) | null = null
+  private opacity: PanelOpacity = 'solid'
+  private opacityChangeHandler: ((opacity: PanelOpacity) => void) | null = null
   private destroyed = false
   private cancelHandler: (() => void) | null = null
   private pendingConfirmResolve: ((confirmed: boolean) => void) | null = null
@@ -64,7 +90,16 @@ export class UIManager implements IUIManager {
   private readonly speedButtonHandlers: Record<SpeedMode, () => void>
 
   private readonly onCollapseClick = (): void => {
-    this.setCollapsed(!this.collapsed)
+    const next = !this.collapsed
+    this.setCollapsed(next)
+    this.collapsedChangeHandler?.(next)
+  }
+
+  private readonly onOpacityClick = (): void => {
+    const currentIndex = OPACITY_CYCLE.indexOf(this.opacity)
+    const next = OPACITY_CYCLE[(currentIndex + 1) % OPACITY_CYCLE.length] ?? 'solid'
+    this.setOpacity(next)
+    this.opacityChangeHandler?.(next)
   }
 
   private readonly onClearClick = (): void => {
@@ -103,6 +138,7 @@ export class UIManager implements IUIManager {
       fast: () => this.selectSpeedMode('fast'),
     }
 
+    this.elements.opacityButton.addEventListener('click', this.onOpacityClick)
     this.elements.collapseButton.addEventListener('click', this.onCollapseClick)
     this.elements.clearButton.addEventListener('click', this.onClearClick)
     this.elements.cancelButton.addEventListener('click', this.onCancelClick)
@@ -114,6 +150,7 @@ export class UIManager implements IUIManager {
       this.elements.speedButtons[option.mode].addEventListener('click', this.speedButtonHandlers[option.mode])
     }
     this.applySpeedModeUI()
+    this.applyOpacityUI()
   }
 
   /**
@@ -291,6 +328,55 @@ export class UIManager implements IUIManager {
   }
 
   /**
+   * 获取当前是否处于折叠状态
+   */
+  isCollapsed(): boolean {
+    return this.collapsed
+  }
+
+  /**
+   * 设置折叠状态（不触发 onCollapsedChange 回调）
+   */
+  setCollapsed(collapsed: boolean): void {
+    this.collapsed = collapsed
+    const { panel, collapseButton } = this.elements
+    panel.classList.toggle('lt-panel--collapsed', collapsed)
+    collapseButton.setAttribute('aria-expanded', String(!collapsed))
+    collapseButton.setAttribute('aria-label', collapsed ? '展开面板' : '折叠面板')
+    collapseButton.title = collapsed ? '展开面板' : '折叠面板'
+    collapseButton.textContent = collapsed ? '+' : '−'
+  }
+
+  /**
+   * 监听用户点击切换折叠状态
+   */
+  onCollapsedChange(handler: ((collapsed: boolean) => void) | null): void {
+    this.collapsedChangeHandler = handler
+  }
+
+  /**
+   * 获取当前面板透明度档位
+   */
+  getOpacity(): PanelOpacity {
+    return this.opacity
+  }
+
+  /**
+   * 设置面板透明度档位（不触发 onOpacityChange 回调）
+   */
+  setOpacity(opacity: PanelOpacity): void {
+    this.opacity = opacity
+    this.applyOpacityUI()
+  }
+
+  /**
+   * 监听用户点击切换透明度档位
+   */
+  onOpacityChange(handler: ((opacity: PanelOpacity) => void) | null): void {
+    this.opacityChangeHandler = handler
+  }
+
+  /**
    * 展示面板内二次确认卡片，替代原生 window.confirm()
    */
   requestConfirm(options: ConfirmOptions): Promise<boolean> {
@@ -314,6 +400,7 @@ export class UIManager implements IUIManager {
     confirmCancelButton.textContent = options.cancelText ?? '取消'
     confirmOkButton.classList.toggle('lt-btn--danger', Boolean(options.danger))
     confirmContainer.hidden = false
+    this.elements.panel.dataset.confirming = 'true'
 
     const focusTarget = options.danger ? confirmCancelButton : confirmOkButton
     focusTarget.focus()
@@ -361,10 +448,13 @@ export class UIManager implements IUIManager {
     this.resolvePendingConfirm(false)
     this.cancelHandler = null
     this.speedModeChangeHandler = null
+    this.collapsedChangeHandler = null
+    this.opacityChangeHandler = null
 
     ButtonAnimator.cancel(this.elements.button)
     ButtonAnimator.cancel(this.elements.cancelButton)
 
+    this.elements.opacityButton.removeEventListener('click', this.onOpacityClick)
     this.elements.collapseButton.removeEventListener('click', this.onCollapseClick)
     this.elements.clearButton.removeEventListener('click', this.onClearClick)
     this.elements.cancelButton.removeEventListener('click', this.onCancelClick)
@@ -436,16 +526,6 @@ export class UIManager implements IUIManager {
     }
   }
 
-  private setCollapsed(collapsed: boolean): void {
-    this.collapsed = collapsed
-    const { panel, collapseButton } = this.elements
-    panel.classList.toggle('lt-panel--collapsed', collapsed)
-    collapseButton.setAttribute('aria-expanded', String(!collapsed))
-    collapseButton.setAttribute('aria-label', collapsed ? '展开面板' : '折叠面板')
-    collapseButton.title = collapsed ? '展开面板' : '折叠面板'
-    collapseButton.textContent = collapsed ? '+' : '−'
-  }
-
   private selectSpeedMode(mode: SpeedMode): void {
     if (this.destroyed || this.elements.speedButtons[mode].disabled) {
       return
@@ -467,10 +547,23 @@ export class UIManager implements IUIManager {
     }
   }
 
+  private applyOpacityUI(): void {
+    const config = OPACITY_CONFIG[this.opacity]
+    const { panel, opacityButton } = this.elements
+    panel.style.setProperty('--lt-idle-opacity', config.cssValue)
+    panel.dataset.opacity = this.opacity
+    opacityButton.textContent = config.label
+    opacityButton.title = config.title
+    opacityButton.setAttribute('aria-label', config.title)
+    opacityButton.setAttribute('aria-pressed', String(config.active))
+    opacityButton.classList.toggle('lt-icon-btn--active', config.active)
+  }
+
   private resolvePendingConfirm(confirmed: boolean): void {
     const resolve = this.pendingConfirmResolve
     this.pendingConfirmResolve = null
     this.elements.confirmContainer.hidden = true
+    delete this.elements.panel.dataset.confirming
     if (resolve) {
       resolve(confirmed)
     }
@@ -521,6 +614,15 @@ export class UICreator {
     const headerActions = document.createElement('div')
     headerActions.className = 'lt-header-actions'
 
+    const opacityButton = document.createElement('button')
+    opacityButton.type = 'button'
+    opacityButton.className = 'lt-icon-btn'
+    opacityButton.dataset.action = 'opacity'
+    opacityButton.setAttribute('aria-label', OPACITY_CONFIG.solid.title)
+    opacityButton.setAttribute('aria-pressed', 'false')
+    opacityButton.title = OPACITY_CONFIG.solid.title
+    opacityButton.textContent = OPACITY_CONFIG.solid.label
+
     const clearButton = document.createElement('button')
     clearButton.type = 'button'
     clearButton.className = 'lt-icon-btn'
@@ -536,6 +638,7 @@ export class UICreator {
     collapseButton.title = '折叠面板'
     collapseButton.textContent = '−'
 
+    headerActions.appendChild(opacityButton)
     headerActions.appendChild(clearButton)
     headerActions.appendChild(collapseButton)
     header.appendChild(titleGroup)
@@ -711,6 +814,7 @@ export class UICreator {
       container: panel,
       panel,
       titleEl,
+      opacityButton,
       collapseButton,
       clearButton,
       button,

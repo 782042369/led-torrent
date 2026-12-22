@@ -595,5 +595,51 @@ describe('router - initApp 端到端集成测试', () => {
       expect(abandonUi.getSpeedMode()).toBe('safe')
       abandonUi.destroy()
     })
+
+    it('issue #5 回归：折叠与半透明状态通过 GM 存储跨站点与刷新长期记忆', () => {
+      const gmStore = new Map<string, unknown>()
+      const g = globalThis as unknown as {
+        GM_getValue?: <T>(key: string, fallback?: T) => T
+        GM_setValue?: (key: string, value: unknown) => void
+      }
+      g.GM_getValue = <T>(key: string, fallback?: T): T => (
+        gmStore.has(key) ? gmStore.get(key) as T : fallback as T
+      )
+      g.GM_setValue = (key: string, value: unknown) => {
+        gmStore.set(key, value)
+      }
+
+      try {
+        // 在 A 站折叠面板并切换透明度至 35%（low）
+        const siteAUi = initApp('https://site-a.pt/userdetails.php?id=100')!
+        const siteAShadow = siteAUi.getHost().shadowRoot!
+        const collapseBtn = siteAShadow.querySelector<HTMLButtonElement>('[aria-expanded]')!
+        const opacityBtn = siteAShadow.querySelector<HTMLButtonElement>('[data-action="opacity"]')!
+
+        collapseBtn.click()
+        opacityBtn.click() // solid -> medium
+        opacityBtn.click() // medium -> low
+
+        expect(siteAUi.isCollapsed()).toBe(true)
+        expect(siteAUi.getOpacity()).toBe('low')
+        siteAUi.destroy()
+
+        // 模拟刷新 A 站
+        const siteAReloaded = initApp('https://site-a.pt/userdetails.php?id=100')!
+        expect(siteAReloaded.isCollapsed()).toBe(true)
+        expect(siteAReloaded.getOpacity()).toBe('low')
+        siteAReloaded.destroy()
+
+        // 模拟切换到 B 站（pterclub.net）
+        const siteBUi = initApp('https://pterclub.net/userdetails.php?id=200')!
+        expect(siteBUi.isCollapsed()).toBe(true)
+        expect(siteBUi.getOpacity()).toBe('low')
+        siteBUi.destroy()
+      }
+      finally {
+        delete g.GM_getValue
+        delete g.GM_setValue
+      }
+    })
   })
 })

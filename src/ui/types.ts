@@ -25,6 +25,11 @@ export type LogLevel = 'info' | 'success' | 'warning' | 'error'
 export type SpeedMode = 'safe' | 'balanced' | 'fast'
 
 /**
+ * 面板透明度档位
+ */
+export type PanelOpacity = 'solid' | 'medium' | 'low'
+
+/**
  * 面板内二次确认配置
  */
 export interface ConfirmOptions {
@@ -52,6 +57,12 @@ export interface IUIManager {
   getSpeedMode: () => SpeedMode
   setSpeedMode: (mode: SpeedMode) => void
   onSpeedModeChange: (handler: ((mode: SpeedMode) => void) | null) => void
+  isCollapsed: () => boolean
+  setCollapsed: (collapsed: boolean) => void
+  onCollapsedChange: (handler: ((collapsed: boolean) => void) | null) => void
+  getOpacity: () => PanelOpacity
+  setOpacity: (opacity: PanelOpacity) => void
+  onOpacityChange: (handler: ((opacity: PanelOpacity) => void) | null) => void
   requestConfirm: (options: ConfirmOptions) => Promise<boolean>
   getButton: () => HTMLButtonElement
   getHost: () => HTMLDivElement
@@ -67,6 +78,7 @@ export interface UIPanelElements {
   container: HTMLElement
   panel: HTMLElement
   titleEl: HTMLHeadingElement
+  opacityButton: HTMLButtonElement
   collapseButton: HTMLButtonElement
   clearButton: HTMLButtonElement
   button: HTMLButtonElement

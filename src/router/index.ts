@@ -8,12 +8,12 @@
 
 import type { ISiteAdapter } from '@/adapters'
 import type { SpeedMode } from '@/core'
-import type { IUIManager } from '@/ui'
+import type { IUIManager, PanelOpacity } from '@/ui'
 
 import { commonAdapter, pterAdapter, springAdapter } from '@/adapters'
 import { DEFAULTS, getErrorMessage, isAbortError, SPEED_PROFILES } from '@/core'
 import { ButtonAnimator, UICreator, UIManager } from '@/ui'
-import { isValidNumericId } from '@/utils'
+import { getPersistedValue, isValidNumericId, setPersistedValue } from '@/utils'
 
 import type { RouteAction, RouteConfig } from './routes'
 
@@ -24,9 +24,15 @@ export { extractUserId, matchRoute, ROUTES } from './routes'
 
 const ROOT_SELECTOR = '[data-led-torrent-root="true"]'
 const SPEED_STORAGE_PREFIX = 'led-torrent:speed-mode:'
+const COLLAPSED_STORAGE_KEY = 'led-torrent:panel-collapsed'
+const OPACITY_STORAGE_KEY = 'led-torrent:panel-opacity'
 
-function isSpeedMode(value: string | null): value is SpeedMode {
+function isSpeedMode(value: unknown): value is SpeedMode {
   return value === 'safe' || value === 'balanced' || value === 'fast'
+}
+
+function isPanelOpacity(value: unknown): value is PanelOpacity {
+  return value === 'solid' || value === 'medium' || value === 'low'
 }
 
 function getSpeedStorageKey(action: RouteAction): string {
@@ -37,22 +43,22 @@ function loadSavedSpeedMode(action: RouteAction): SpeedMode {
   const fallback: SpeedMode = action === 'abandon'
     ? DEFAULTS.ABANDON_SPEED_MODE
     : DEFAULTS.DEFAULT_SPEED_MODE
-  try {
-    const saved = globalThis.localStorage?.getItem(getSpeedStorageKey(action)) ?? null
-    return isSpeedMode(saved) ? saved : fallback
-  }
-  catch {
-    return fallback
-  }
+  const saved = getPersistedValue<unknown>(getSpeedStorageKey(action), fallback)
+  return isSpeedMode(saved) ? saved : fallback
 }
 
 function saveSpeedMode(action: RouteAction, mode: SpeedMode): void {
-  try {
-    globalThis.localStorage?.setItem(getSpeedStorageKey(action), mode)
-  }
-  catch {
-    // 忽略无痕模式或存储受限异常
-  }
+  setPersistedValue(getSpeedStorageKey(action), mode)
+}
+
+function loadSavedCollapsed(): boolean {
+  const saved = getPersistedValue<unknown>(COLLAPSED_STORAGE_KEY, false)
+  return typeof saved === 'boolean' ? saved : false
+}
+
+function loadSavedOpacity(): PanelOpacity {
+  const saved = getPersistedValue<unknown>(OPACITY_STORAGE_KEY, 'solid')
+  return isPanelOpacity(saved) ? saved : 'solid'
 }
 
 function formatProfileHint(mode: SpeedMode): string {
@@ -237,6 +243,14 @@ export function initApp(href: string = globalThis.location?.href ?? ''): IUIMana
   const button = ui.getButton()
 
   ui.setTitle(route.name)
+  ui.setCollapsed(loadSavedCollapsed())
+  ui.onCollapsedChange((collapsed) => {
+    setPersistedValue(COLLAPSED_STORAGE_KEY, collapsed)
+  })
+  ui.setOpacity(loadSavedOpacity())
+  ui.onOpacityChange((opacity) => {
+    setPersistedValue(OPACITY_STORAGE_KEY, opacity)
+  })
   ui.setSpeedMode(loadSavedSpeedMode(route.action))
   ui.onSpeedModeChange((mode) => {
     saveSpeedMode(route.action, mode)

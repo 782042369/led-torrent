@@ -304,6 +304,84 @@ describe('ui - UICreator & UIManager', () => {
 
     manager.destroy()
   })
+
+  it('折叠状态切换支持 isCollapsed / setCollapsed / onCollapsedChange 与 destroy 解绑', () => {
+    const { elements, manager } = createMountedPanel()
+    const onCollapsed = vi.fn()
+    manager.onCollapsedChange(onCollapsed)
+
+    expect(manager.isCollapsed()).toBe(false)
+    expect(elements.panel.classList.contains('lt-panel--collapsed')).toBe(false)
+
+    elements.collapseButton.click()
+    expect(manager.isCollapsed()).toBe(true)
+    expect(elements.panel.classList.contains('lt-panel--collapsed')).toBe(true)
+    expect(elements.collapseButton.getAttribute('aria-expanded')).toBe('false')
+    expect(onCollapsed).toHaveBeenCalledWith(true)
+
+    // setCollapsed 不触发回调
+    manager.setCollapsed(false)
+    expect(manager.isCollapsed()).toBe(false)
+    expect(onCollapsed).toHaveBeenCalledTimes(1)
+
+    manager.destroy()
+    elements.collapseButton.click()
+    expect(onCollapsed).toHaveBeenCalledTimes(1)
+  })
+
+  it('透明度按钮支持三档循环切换（solid -> medium -> low -> solid）并更新 CSS 变量', () => {
+    const { elements, manager } = createMountedPanel()
+    const onOpacity = vi.fn()
+    manager.onOpacityChange(onOpacity)
+
+    expect(manager.getOpacity()).toBe('solid')
+    expect(elements.panel.style.getPropertyValue('--lt-idle-opacity')).toBe('1')
+    expect(elements.opacityButton.textContent).toBe('透')
+    expect(elements.opacityButton.getAttribute('aria-pressed')).toBe('false')
+
+    elements.opacityButton.click()
+    expect(manager.getOpacity()).toBe('medium')
+    expect(elements.panel.style.getPropertyValue('--lt-idle-opacity')).toBe('0.65')
+    expect(elements.opacityButton.textContent).toBe('65%')
+    expect(elements.opacityButton.getAttribute('aria-pressed')).toBe('true')
+    expect(onOpacity).toHaveBeenLastCalledWith('medium')
+
+    elements.opacityButton.click()
+    expect(manager.getOpacity()).toBe('low')
+    expect(elements.panel.style.getPropertyValue('--lt-idle-opacity')).toBe('0.35')
+    expect(elements.opacityButton.textContent).toBe('35%')
+    expect(elements.opacityButton.getAttribute('aria-pressed')).toBe('true')
+    expect(onOpacity).toHaveBeenLastCalledWith('low')
+
+    elements.opacityButton.click()
+    expect(manager.getOpacity()).toBe('solid')
+    expect(elements.panel.style.getPropertyValue('--lt-idle-opacity')).toBe('1')
+    expect(elements.opacityButton.textContent).toBe('透')
+    expect(elements.opacityButton.getAttribute('aria-pressed')).toBe('false')
+    expect(onOpacity).toHaveBeenLastCalledWith('solid')
+
+    // setOpacity 不触发回调
+    manager.setOpacity('low')
+    expect(manager.getOpacity()).toBe('low')
+    expect(onOpacity).toHaveBeenCalledTimes(3)
+
+    manager.destroy()
+    elements.opacityButton.click()
+    expect(onOpacity).toHaveBeenCalledTimes(3)
+  })
+
+  it('requestConfirm 期间设置 data-confirming=true 并在关闭后清除', async () => {
+    const { elements, manager } = createMountedPanel()
+
+    const promise = manager.requestConfirm({ title: '确认', message: '继续？', danger: true })
+    expect(elements.panel.dataset.confirming).toBe('true')
+
+    elements.confirmCancelButton.click()
+    await expect(promise).resolves.toBe(false)
+    expect(elements.panel.dataset.confirming).toBeUndefined()
+
+    manager.destroy()
+  })
 })
 
 describe('ui - ButtonAnimator', () => {

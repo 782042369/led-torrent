@@ -3,4 +3,4 @@
  */
 
 export { ButtonAnimator, DEFAULT_MAX_LOG_ITEMS, formatEta, UICreator, UIManager } from './components'
-export type { ConfirmOptions, IUIManager, LogLevel, SpeedMode, UIPanelElements, UIStatus } from './types'
+export type { ConfirmOptions, IUIManager, LogLevel, PanelOpacity, SpeedMode, UIPanelElements, UIStatus } from './types'

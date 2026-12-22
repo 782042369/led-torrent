@@ -36,11 +36,11 @@
 .lt-panel {
   display: flex;
   flex-direction: column;
-  gap: 10px;
-  width: 300px;
+  gap: 8px;
+  width: 264px;
   max-width: calc(100vw - 32px);
   max-height: calc(100vh - 96px);
-  padding: 12px;
+  padding: 10px;
   overflow: hidden;
   background: $surface-panel;
   border: 1px solid $border-subtle;
@@ -50,13 +50,30 @@
   -webkit-backdrop-filter: blur(12px);
   color: $text-primary;
   text-align: left;
+  opacity: var(--lt-idle-opacity, 1);
+  transition: opacity $transition-normal ease;
+
+  &:hover,
+  &:focus-within,
+  &[data-confirming='true'] {
+    opacity: 1;
+  }
 
   &--collapsed {
     width: auto;
     max-width: calc(100vw - 32px);
-    padding: 8px 12px;
+    padding: 5px 9px;
     gap: 0;
     border-radius: $radius-pill;
+
+    .lt-title {
+      max-width: 96px;
+      font-size: 12px;
+    }
+
+    .lt-icon-btn:not([aria-expanded]) {
+      display: none;
+    }
 
     .lt-body {
       display: none;
