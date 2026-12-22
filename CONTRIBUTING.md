@@ -63,11 +63,11 @@ pnpm check          # 依次执行 typecheck + lint + test + build
 
 ## 新增 PT 站点适配器
 
-如果你希望为新的 PT 站点添加一键领种/弃种支持，请阅读：
+如果你希望为新的 PT 站点添加一键领种/弃种支持，请参考现有实现与可执行约束：
 
-- [新增站点适配器开发指南](docs/site-adapter-guide.md)
-- [项目架构说明](docs/architecture.md)
-- [核心层 API 文档](docs/api.md)
+- 继承 `src/adapters/base.ts` 的 `BaseSiteAdapter` 并在 `src/adapters/index.ts` 具名导出
+- 在 `src/router/routes.ts` 将专站路由放在通配路由之前，并在 `src/router/flows.ts` 的 `CLAIM_ADAPTERS` 中注册（TypeScript 编译期检查穷尽性）
+- 参考 [src/adapters/springsunday.ts](src/adapters/springsunday.ts) 与 [src/adapters/pter.ts](src/adapters/pter.ts)，并确保 [tests/invariants/architecture.test.ts](tests/invariants/architecture.test.ts) 通过
 
 ## Pull Request 流程
 

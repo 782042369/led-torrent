@@ -135,8 +135,10 @@ export abstract class BaseSiteAdapter implements ISiteAdapter {
       page++
     }
 
+    const claimableIds = Array.from(claimableSet).filter(id => !claimedSet.has(id))
+
     return {
-      claimableIds: Array.from(claimableSet),
+      claimableIds,
       claimedIds: Array.from(claimedSet),
       pagesLoaded,
     }

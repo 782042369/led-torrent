@@ -3,10 +3,11 @@
  * 架构、脚本身份与安全不变量测试（将原本靠文档约束的规则转为可执行门禁）
  */
 
-import { readdirSync, readFileSync, statSync } from 'node:fs'
-import { resolve } from 'node:path'
+import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs'
+import { dirname, resolve } from 'node:path'
 import { describe, expect, it } from 'vitest'
 
+import { BaseSiteAdapter } from '@/adapters'
 import { ROUTES } from '@/router'
 
 const ROOT_DIR = resolve(import.meta.dirname, '../..')
@@ -136,6 +137,57 @@ describe('architecture & security invariants', () => {
       const content = stripComments(readFileSync(file, 'utf8'))
       for (const { name, pattern } of forbiddenPatterns) {
         expect(content, `${file} violated rule: ${name}`).not.toMatch(pattern)
+      }
+    }
+  })
+
+  it('guarantees claimableIds and claimedIds are mutually exclusive in BaseSiteAdapter', async () => {
+    class OverlapAdapter extends BaseSiteAdapter {
+      readonly siteName = 'OverlapTest'
+      protected async fetchPageData(): Promise<string> {
+        return '<html></html>'
+      }
+
+      protected parsePageData(_doc: Document, claimableSet: Set<string>, claimedSet: Set<string>): void {
+        claimableSet.add('101')
+        claimableSet.add('102')
+        claimedSet.add('102')
+        claimedSet.add('103')
+      }
+
+      protected hasNextPage(): boolean {
+        return false
+      }
+
+      protected async claimOneTorrent(): Promise<string> {
+        return 'ok'
+      }
+    }
+
+    const result = await new OverlapAdapter().loadUserTorrents('1')
+    expect(result.claimableIds).toEqual(['101'])
+    expect(result.claimedIds).toEqual(['102', '103'])
+  })
+
+  it('has no broken local markdown links in active root docs', () => {
+    const docs = [
+      'README.md',
+      'CONTRIBUTING.md',
+      'SECURITY.md',
+      'CLAUDE.md',
+    ]
+    const linkPattern = /\[[^\]]+\]\(([^)#]+)(?:#[^)]*)?\)/g
+
+    for (const relDoc of docs) {
+      const fullDoc = resolve(ROOT_DIR, relDoc)
+      const content = readFileSync(fullDoc, 'utf8')
+      for (const match of content.matchAll(linkPattern)) {
+        const target = match[1].trim()
+        if (target.startsWith('http://') || target.startsWith('https://') || target.startsWith('mailto:')) {
+          continue
+        }
+        const resolvedTarget = resolve(dirname(fullDoc), target)
+        expect(existsSync(resolvedTarget), `${relDoc} has broken link: ${target}`).toBe(true)
       }
     }
   })

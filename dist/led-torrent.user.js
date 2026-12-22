@@ -1942,7 +1942,7 @@
 				page++;
 			}
 			return {
-				claimableIds: Array.from(claimableSet),
+				claimableIds: Array.from(claimableSet).filter((id) => !claimedSet.has(id)),
 				claimedIds: Array.from(claimedSet),
 				pagesLoaded
 			};
@@ -2193,17 +2193,17 @@
 			return (typeof data.msg === "string" ? data.msg.trim() : "") || (data.ret === 0 ? "领取成功" : "领取失败");
 		}
 	};
-	var springAdapter = new SpringSiteAdapter();
 	function formatProfileHint(mode) {
 		const profile = SPEED_PROFILES[mode];
 		return `${profile.label}节奏（${profile.maxConcurrency} 并发 · 拟人防风控）`;
 	}
+	var CLAIM_ADAPTERS = {
+		claimPter: pterAdapter,
+		claimSpring: new SpringSiteAdapter(),
+		claim: commonAdapter
+	};
 	function getClaimAdapter(action) {
-		switch (action) {
-			case "claimPter": return pterAdapter;
-			case "claimSpring": return springAdapter;
-			case "claim": return commonAdapter;
-		}
+		return CLAIM_ADAPTERS[action];
 	}
 	function attachCancelHandler(ui, controller) {
 		ui.setOnCancel(() => {

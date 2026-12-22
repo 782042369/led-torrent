@@ -93,10 +93,6 @@ led-torrent/
 │   ├── PULL_REQUEST_TEMPLATE.md
 │   ├── dependabot.yml          # 每周依赖与 Actions 更新配置
 │   └── workflows/              # CI（类型/Lint/测试/构建）与 semantic-release 发布
-├── docs/
-│   ├── architecture.md         # 分层架构、Shadow DOM 隔离与防回归约束
-│   ├── api.md                  # 核心层 API、请求封装与并发控制文档
-│   └── site-adapter-guide.md   # 新增 PT 站点适配器实战教程
 ├── dist/                       # 构建输出（led-torrent.user.js）
 ├── src/
 │   ├── main.ts                 # 应用入口（readyState 安全启动与顶层异常捕获）
@@ -123,9 +119,8 @@ led-torrent/
 
 ## 文档导航
 
-- [架构设计说明](docs/architecture.md)
-- [核心层 API 文档](docs/api.md)
-- [新增 PT 站点适配器指南](docs/site-adapter-guide.md)
+- [架构与安全不变量测试](tests/invariants/architecture.test.ts)
+- [核心层实现](src/core/) 与 [站点适配器实现](src/adapters/)
 - [版本更新日志](CHANGELOG.md)
 
 ## 参与贡献
