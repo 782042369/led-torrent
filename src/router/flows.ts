@@ -16,15 +16,14 @@ function formatProfileHint(mode: SpeedMode): string {
   return `${profile.label}节奏（${profile.maxConcurrency} 并发 · 拟人防风控）`
 }
 
+const CLAIM_ADAPTERS: Readonly<Record<Exclude<RouteAction, 'abandon'>, ISiteAdapter>> = {
+  claimPter: pterAdapter,
+  claimSpring: springAdapter,
+  claim: commonAdapter,
+}
+
 function getClaimAdapter(action: Exclude<RouteAction, 'abandon'>): ISiteAdapter {
-  switch (action) {
-    case 'claimPter':
-      return pterAdapter
-    case 'claimSpring':
-      return springAdapter
-    case 'claim':
-      return commonAdapter
-  }
+  return CLAIM_ADAPTERS[action]
 }
 
 function attachCancelHandler(ui: IUIManager, controller: AbortController): void {
