@@ -1,3 +1,10 @@
+# [1.11.0](https://github.com/782042369/led-torrent/compare/v1.10.0...v1.11.0) (2026-12-22)
+
+
+### Features
+
+* **ui,storage:** fix GM sandbox cross-site storage and add unified settings panel ([2b76075](https://github.com/782042369/led-torrent/commit/2b76075ebc87fe3df29f2acb431d83eeee6ba5c8))
+
 # [1.10.0](https://github.com/782042369/led-torrent/compare/v1.9.0...v1.10.0) (2026-12-22)
 
 
