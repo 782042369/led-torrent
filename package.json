@@ -1,7 +1,7 @@
 {
   "name": "led-torrent",
   "type": "module",
-  "version": "1.11.0",
+  "version": "1.11.1",
   "private": true,
   "packageManager": "pnpm@10.33.4",
   "description": "为多个 PT 站点提供一键领种、一键弃种功能的 Tampermonkey 用户脚本",

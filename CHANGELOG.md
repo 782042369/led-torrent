@@ -1,3 +1,10 @@
+## [1.11.1](https://github.com/782042369/led-torrent/compare/v1.11.0...v1.11.1) (2026-12-22)
+
+
+### Bug Fixes
+
+* **release:** pin semantic-release plugins to Node 24 compatible versions ([3b043ba](https://github.com/782042369/led-torrent/commit/3b043ba5f8c73389c3deac400a7520236eef5ea5))
+
 # [1.11.0](https://github.com/782042369/led-torrent/compare/v1.10.0...v1.11.0) (2026-12-22)
 
 
