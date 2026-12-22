@@ -1,9 +1,5 @@
-/*
- * @Author: yanghongxuan
- * @Date: 2023-11-01 12:15:00
- * @LastEditors: yanghongxuan
- * @LastEditTime: 2026-12-20 00:00:00
- * @Description: API 接口定义 - 包含各个 PT 站点的强类型请求接口
+/**
+ * API 接口定义 - 包含各个 PT 站点的强类型请求接口
  */
 
 import type { LedTorrentDetails, PterClaimResult } from './types'
@@ -24,7 +20,10 @@ function parsePterClaimResponse(rawText: string): PterClaimResult {
   try {
     const parsed: unknown = JSON.parse(trimmed)
     if (typeof parsed === 'boolean') {
-      return { ok: parsed, message: parsed ? '领取成功' : '领取失败' }
+      return {
+        ok: parsed,
+        message: parsed ? '领取成功' : '领取失败',
+      }
     }
     if (typeof parsed === 'object' && parsed !== null) {
       const record = parsed as Record<string, unknown>
@@ -44,7 +43,10 @@ function parsePterClaimResponse(rawText: string): PterClaimResult {
         return { ok: record.success, message: msg }
       }
       if (typeof record.msg === 'string' && record.msg.trim()) {
-        return { ok: true, message: record.msg.trim() }
+        return {
+          ok: true,
+          message: record.msg.trim(),
+        }
       }
       return { ok: true, message: '领取成功' }
     }
@@ -53,7 +55,10 @@ function parsePterClaimResponse(rawText: string): PterClaimResult {
     }
     if (typeof parsed === 'number') {
       const ok = parsed !== 0
-      return { ok, message: ok ? '领取成功' : '领取失败' }
+      return {
+        ok,
+        message: ok ? '领取成功' : '领取失败',
+      }
     }
   }
   catch {
@@ -64,7 +69,10 @@ function parsePterClaimResponse(rawText: string): PterClaimResult {
   if (lower === 'false' || lower === '0') {
     return { ok: false, message: '领取失败' }
   }
-  return { ok: true, message: trimmed.slice(0, 120) }
+  return {
+    ok: true,
+    message: trimmed.slice(0, 120),
+  }
 }
 
 /**
@@ -162,7 +170,9 @@ export function getNPHPPterUsertorrentlistajax(
       do_ajax: params.do_ajax ?? 1,
       userid: params.userid,
       type: params.type,
-      ...(params.page && params.page > 0 ? { page: params.page } : {}),
+      ...(params.page && params.page > 0
+        ? { page: params.page }
+        : {}),
     },
     responseType: 'text',
     signal,

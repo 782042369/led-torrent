@@ -126,14 +126,46 @@ describe('core api', () => {
     })
 
     it.each([
-      ['JSON true', 'true', { ok: true, message: '领取成功' }],
-      ['JSON false', 'false', { ok: false, message: '领取失败' }],
-      ['JSON {ret:0,msg}', JSON.stringify({ ret: 0, msg: '已成功认领' }), { ok: true, message: '已成功认领' }],
-      ['JSON {ret:1,msg}', JSON.stringify({ ret: 1, msg: '超过上限' }), { ok: false, message: '超过上限' }],
-      ['纯文本成功', '领取成功！', { ok: true, message: '领取成功！' }],
-      ['纯文本 0 失败', '0', { ok: false, message: '领取失败' }],
-      ['空 200 响应', '', { ok: true, message: '领取成功' }],
-      ['空白 200 响应', '   ', { ok: true, message: '领取成功' }],
+      [
+        'JSON true',
+        'true',
+        { ok: true, message: '领取成功' },
+      ],
+      [
+        'JSON false',
+        'false',
+        { ok: false, message: '领取失败' },
+      ],
+      [
+        'JSON {ret:0,msg}',
+        JSON.stringify({ ret: 0, msg: '已成功认领' }),
+        { ok: true, message: '已成功认领' },
+      ],
+      [
+        'JSON {ret:1,msg}',
+        JSON.stringify({ ret: 1, msg: '超过上限' }),
+        { ok: false, message: '超过上限' },
+      ],
+      [
+        '纯文本成功',
+        '领取成功！',
+        { ok: true, message: '领取成功！' },
+      ],
+      [
+        '纯文本 0 失败',
+        '0',
+        { ok: false, message: '领取失败' },
+      ],
+      [
+        '空 200 响应',
+        '',
+        { ok: true, message: '领取成功' },
+      ],
+      [
+        '空白 200 响应',
+        '   ',
+        { ok: true, message: '领取成功' },
+      ],
     ])('正确解析 %s', async (_label, responseBody, expected) => {
       fetchMock.mockResolvedValueOnce(new Response(responseBody, { status: 200 }))
 

@@ -1,9 +1,5 @@
-/*
- * @Author: yanghongxuan
- * @Date: 2024-12-23 12:50:14
- * @LastEditors: yanghongxuan
- * @LastEditTime: 2026-12-20 00:00:00
- * @Description: Springsunday 站点适配器 - 适配春天站（springsunday.net）
+/**
+ * Springsunday 站点适配器 - 适配春天站（springsunday.net）
  */
 
 import { claimSSDTorrent, getNPHPUsertorrentlistajax } from '@/core'
@@ -47,7 +43,9 @@ function extractClaimedTorrentId(el: Element): string {
   try {
     const parsed = new URL(href, getFallbackOrigin())
     const id = parsed.searchParams.get('id')?.trim() ?? ''
-    return isValidNumericId(id) ? id : ''
+    return isValidNumericId(id)
+      ? id
+      : ''
   }
   catch {
     return ''
@@ -103,8 +101,12 @@ export class SpringSiteAdapter extends BaseSiteAdapter {
 
   protected async claimOneTorrent(id: string, signal?: AbortSignal): Promise<string> {
     const data = await claimSSDTorrent(id, signal)
-    const msg = typeof data.msg === 'string' ? data.msg.trim() : ''
-    return msg || (data.ret === 0 ? '领取成功' : '领取失败')
+    const msg = typeof data.msg === 'string'
+      ? data.msg.trim()
+      : ''
+    return msg || (data.ret === 0
+      ? '领取成功'
+      : '领取失败')
   }
 }
 

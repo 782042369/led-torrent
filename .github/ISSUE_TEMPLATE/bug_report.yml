@@ -1,0 +1,58 @@
+name: Bug 反馈
+description: 报告脚本运行异常、页面兼容问题或误判情况
+title: '[Bug]: '
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        感谢提交 Bug 反馈！提交前请先脱敏 Cookie、Passkey、用户 ID 等个人敏感信息。
+  - type: input
+    id: script-version
+    attributes:
+      label: 脚本版本
+      description: 可在油猴管理器面板或脚本头部 `@version` 查看
+      placeholder: 例如 v1.11.0
+    validations:
+      required: true
+  - type: input
+    id: environment
+    attributes:
+      label: 浏览器与脚本管理器
+      placeholder: 例如 Chrome 131 + Tampermonkey 5.3 / Firefox + Violentmonkey
+    validations:
+      required: true
+  - type: dropdown
+    id: site-type
+    attributes:
+      label: 站点类型
+      options:
+        - 通用 NexusPHP（userdetails.php 领种）
+        - 通用 NexusPHP（claim.php 弃种）
+        - 猫站（PTerClub）
+        - 春天站（SpringSunday）
+        - 其他站点
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: 复现步骤
+      description: 请尽可能清晰地描述操作步骤
+      placeholder: |
+        1. 打开页面 `...`
+        2. 点击「...」按钮
+        3. 观察到问题
+    validations:
+      required: true
+  - type: textarea
+    id: expected-vs-actual
+    attributes:
+      label: 预期行为与实际行为
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: 控制台错误或面板日志（可选，注意脱敏）
+      render: text

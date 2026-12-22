@@ -156,7 +156,9 @@ describe('adapters - BaseSiteAdapter & DOMHelper', () => {
       if (id === '4') {
         throw new Error('network boom')
       }
-      return id === '3' ? '已认领' : '领取成功'
+      return id === '3'
+        ? '已认领'
+        : '领取成功'
     })
 
     const summary = await adapter.handleLedTorrent(ids, ui, {

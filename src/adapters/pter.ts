@@ -1,9 +1,5 @@
-/*
- * @Author: yanghongxuan
- * @Date: 2024-12-23 12:50:14
- * @LastEditors: yanghongxuan
- * @LastEditTime: 2026-12-20 00:00:00
- * @Description: Pter 站点适配器 - 适配猫站（pterclub.net / pterclub.com）
+/**
+ * Pter 站点适配器 - 适配猫站（pterclub.net / pterclub.com）
  */
 
 import { claimPterTorrent, getNPHPPterUsertorrentlistajax } from '@/core'
@@ -27,7 +23,9 @@ export class PterSiteAdapter extends BaseSiteAdapter {
       userid,
       type: 'seeding',
       do_ajax: 1,
-      ...(page > 0 ? { page } : {}),
+      ...(page > 0
+        ? { page }
+        : {}),
     }, signal)
   }
 

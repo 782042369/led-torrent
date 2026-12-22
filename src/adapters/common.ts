@@ -1,9 +1,5 @@
-/*
- * @Author: yanghongxuan
- * @Date: 2024-12-23 12:50:14
- * @LastEditors: yanghongxuan
- * @LastEditTime: 2026-12-20 00:00:00
- * @Description: 通用站点适配器（Nexus PHP 标准 PT 站点）
+/**
+ * 通用站点适配器（NexusPHP 标准 PT 站点）
  */
 
 import type { IUIManager } from '@/ui'
@@ -91,7 +87,9 @@ export class CommonSiteAdapter extends BaseSiteAdapter {
 
   protected async claimOneTorrent(torrentId: string, signal?: AbortSignal): Promise<string> {
     const data = await addNPHPClaim(torrentId, signal)
-    return data.msg || (data.ret === 0 ? '领取成功' : '领取失败')
+    return data.msg || (data.ret === 0
+      ? '领取成功'
+      : '领取失败')
   }
 
   /**
@@ -168,7 +166,9 @@ export class CommonSiteAdapter extends BaseSiteAdapter {
       ui,
       async (claimId, signal) => {
         const data = await removeNPHPClaim(claimId, signal)
-        return data.msg || (data.ret === 0 ? '放弃成功' : '放弃失败')
+        return data.msg || (data.ret === 0
+          ? '放弃成功'
+          : '放弃失败')
       },
       options,
     )

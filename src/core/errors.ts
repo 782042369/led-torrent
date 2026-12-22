@@ -1,9 +1,5 @@
-/*
- * @Author: yanghongxuan
- * @Date: 2026-12-20 00:00:00
- * @LastEditors: yanghongxuan
- * @LastEditTime: 2026-12-20 00:00:00
- * @Description: 核心错误类型与错误处理工具
+/**
+ * 核心错误类型与错误处理工具
  */
 
 /**
@@ -23,7 +19,9 @@ export class HttpError extends Error {
     bodyPreview?: string,
     retryAfterMs?: number,
   ) {
-    const statusLabel = statusText ? `${status} ${statusText}` : `${status}`
+    const statusLabel = statusText
+      ? `${status} ${statusText}`
+      : `${status}`
     super(`HTTP ${statusLabel} (${url})`)
     this.name = 'HttpError'
     this.status = status
@@ -88,4 +86,29 @@ export function getErrorMessage(error: unknown, fallback = '未知错误'): stri
     return error
   }
   return fallback
+}
+
+/**
+ * 构造标准 AbortError DOMException（若传入 reason 已是 AbortError 则原样返回）
+ */
+export function createAbortError(reason?: unknown): DOMException {
+  if (typeof DOMException !== 'undefined' && reason instanceof DOMException && reason.name === 'AbortError') {
+    return reason
+  }
+  const message = reason instanceof Error && reason.message
+    ? reason.message
+    : typeof reason === 'string' && reason
+      ? reason
+      : 'The operation was aborted.'
+  return new DOMException(message, 'AbortError')
+}
+
+/**
+ * 若 signal 已中止则抛出标准 AbortError
+ */
+export function throwIfAborted(signal?: AbortSignal): void {
+  if (!signal?.aborted) {
+    return
+  }
+  throw createAbortError(signal.reason)
 }

@@ -1,9 +1,5 @@
-/*
- * @Author: yanghongxuan
- * @Date: 2026-08-17 04:00:00
- * @LastEditors: yanghongxuan
- * @LastEditTime: 2026-12-20 00:00:00
- * @Description: 核心常量定义 - 统一收口 API 路径、站点域名与默认运行参数
+/**
+ * 核心常量定义 - 统一收口 API 路径、站点域名与默认运行参数
  */
 
 import type { SpeedMode, SpeedProfile } from './types'

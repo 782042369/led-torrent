@@ -1,9 +1,5 @@
-/*
- * @Author: yanghongxuan
- * @Date: 2026-12-20 00:00:00
- * @LastEditors: yanghongxuan
- * @LastEditTime: 2026-12-20 00:00:00
- * @Description: 核心层统一导出入口
+/**
+ * 核心层统一导出入口
  */
 
 export * from './api'

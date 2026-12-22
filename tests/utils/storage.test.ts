@@ -50,7 +50,9 @@ describe('utils - storage', () => {
   it('优先使用 GM_getValue / GM_setValue 实现跨站点共享存储', () => {
     const store = new Map<string, unknown>()
     const gmGet = vi.fn((key: string, fallback?: unknown) => (
-      store.has(key) ? store.get(key) : fallback
+      store.has(key)
+        ? store.get(key)
+        : fallback
     ))
     const gmSet = vi.fn((key: string, value: unknown) => {
       store.set(key, value)
@@ -70,7 +72,9 @@ describe('utils - storage', () => {
   it('gM 未命中时平滑回退读取旧 localStorage 纯字符串或 JSON 值', () => {
     const store = new Map<string, unknown>()
     getGMGlobal().GM_getValue = ((key: string, fallback?: unknown) => (
-      store.has(key) ? store.get(key) : fallback
+      store.has(key)
+        ? store.get(key)
+        : fallback
     )) as GMGlobal['GM_getValue']
 
     globalThis.localStorage.setItem('led-torrent:speed-mode:claim', 'fast')

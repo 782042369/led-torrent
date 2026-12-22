@@ -1,0 +1,89 @@
+/*
+ * 进度条与面板内二次确认卡片样式
+ */
+
+@use '../variables' as *;
+
+.lt-progress {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 9px 10px;
+  background: $surface-item;
+  border: 1px solid $border-subtle;
+  border-radius: $radius-lg;
+}
+
+.lt-progress-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12px;
+  line-height: 1.3;
+}
+
+.lt-progress-label {
+  color: $text-secondary;
+  font-weight: 500;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.lt-progress-text {
+  flex: 0 0 auto;
+  color: $text-primary;
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
+}
+
+.lt-progress-track {
+  width: 100%;
+  height: 7px;
+  overflow: hidden;
+  border-radius: $radius-pill;
+  background: $surface-track;
+}
+
+.lt-progress-fill {
+  width: 0%;
+  height: 100%;
+  border-radius: $radius-pill;
+  background: linear-gradient(90deg, $primary-start 0%, $color-info 100%);
+  transition: width $transition-normal ease;
+}
+
+.lt-confirm {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 11px;
+  background: $surface-confirm;
+  border: 1px solid $border-danger;
+  border-left: 3px solid $color-error;
+  border-radius: $radius-lg;
+}
+
+.lt-confirm-title {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.35;
+  color: $text-primary;
+}
+
+.lt-confirm-message {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.5;
+  color: $text-log;
+  overflow-wrap: anywhere;
+}
+
+.lt-confirm-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+}

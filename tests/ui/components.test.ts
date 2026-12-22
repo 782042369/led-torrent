@@ -11,7 +11,7 @@ import {
   normalizeUserSettings,
   UICreator,
   UIManager,
-} from '@/ui/components'
+} from '@/ui'
 
 function createMountedPanel(maxLogItems = DEFAULT_MAX_LOG_ITEMS) {
   const elements = UICreator.createPanel()

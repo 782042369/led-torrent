@@ -1,0 +1,11 @@
+blank_issues_enabled: false
+contact_links:
+  - name: 文档与使用说明（README）
+    url: https://github.com/782042369/led-torrent#readme
+    about: 安装方法、支持站点、弃种安全说明与开发命令
+  - name: 安全漏洞报告（Security Policy）
+    url: https://github.com/782042369/led-torrent/security/advisories/new
+    about: 请通过私密通道报告安全漏洞，勿提交公开 Issue
+  - name: Releases 与更新日志
+    url: https://github.com/782042369/led-torrent/releases
+    about: 查看最新版本与历史变更记录

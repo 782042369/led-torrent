@@ -9,7 +9,13 @@ import { SPEED_PROFILES } from '@/core/constants'
 import { HttpError, isAbortError } from '@/core/errors'
 
 describe('concurrency - ConcurrentPool', () => {
-  it.each([0, -1, Number.NaN, 1.5, Number.POSITIVE_INFINITY])(
+  it.each([
+    0,
+    -1,
+    Number.NaN,
+    1.5,
+    Number.POSITIVE_INFINITY,
+  ])(
     '非法 maxConcurrency (%s) 抛出 RangeError',
     (invalid) => {
       expect(() => new ConcurrentPool(invalid)).toThrow(RangeError)
@@ -116,7 +122,12 @@ describe('concurrency - RateLimiter', () => {
     vi.restoreAllMocks()
   })
 
-  it.each([0, -5, Number.NaN, Number.POSITIVE_INFINITY])(
+  it.each([
+    0,
+    -5,
+    Number.NaN,
+    Number.POSITIVE_INFINITY,
+  ])(
     '非法 requestsPerMinute (%s) 抛出 RangeError',
     (invalid) => {
       expect(() => new RateLimiter(invalid)).toThrow(RangeError)
@@ -324,13 +335,22 @@ describe('concurrency - humanized rhythm & AIMD adaptive throttling', () => {
   })
 
   it('rateLimiter 参数校验拒绝非法区间', () => {
-    expect(() => new RateLimiter(60, { delayRangeMs: [500, 100] })).toThrow(RangeError)
-    expect(() => new RateLimiter(60, { pauseEveryRange: [0, 5] })).toThrow(RangeError)
-    expect(() => new RateLimiter(60, { pauseDurationRangeMs: [-1, 100] })).toThrow(RangeError)
+    expect(() => new RateLimiter(60, {
+      delayRangeMs: [500, 100],
+    })).toThrow(RangeError)
+    expect(() => new RateLimiter(60, {
+      pauseEveryRange: [0, 5],
+    })).toThrow(RangeError)
+    expect(() => new RateLimiter(60, {
+      pauseDurationRangeMs: [-1, 100],
+    })).toThrow(RangeError)
   })
 
   it('rateLimiter penalize 降速与冷却、reward 渐进恢复、reset 重置状态', async () => {
-    const limiter = new RateLimiter(60, { delayRangeMs: [200, 400], random: () => 0.5 })
+    const limiter = new RateLimiter(60, {
+      delayRangeMs: [200, 400],
+      random: () => 0.5,
+    })
     expect(limiter.getDelayMultiplier()).toBe(1)
     expect(limiter.reward()).toBe(false)
 

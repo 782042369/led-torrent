@@ -1,15 +1,11 @@
-/*
- * @Author: yanghongxuan
- * @Date: 2023-11-01 16:11:59
- * @LastEditors: yanghongxuan
- * @LastEditTime: 2026-12-20 00:00:00
- * @Description: HTTP 请求封装 - 支持超时中止、状态校验、显式响应解析、同源校验与安全重试
+/**
+ * HTTP 请求封装 - 支持超时中止、状态校验、显式响应解析、同源校验与安全重试
  */
 
 import type { QueryParamValue, RequestOptions } from './types'
 
 import { DEFAULTS } from './constants'
-import { HttpError, isAbortError, ParseError, TimeoutError } from './errors'
+import { createAbortError, HttpError, isAbortError, ParseError, TimeoutError } from './errors'
 
 const BODY_PREVIEW_MAX_LENGTH = 200
 const ABSOLUTE_SCHEME_RE = /^[a-z][a-z\d+\-.]*:/i
@@ -21,18 +17,6 @@ function getBaseOrigin(): string {
     return origin
   }
   return 'http://localhost'
-}
-
-function createAbortError(reason?: unknown): DOMException {
-  if (typeof DOMException !== 'undefined' && reason instanceof DOMException && reason.name === 'AbortError') {
-    return reason
-  }
-  const message = reason instanceof Error && reason.message
-    ? reason.message
-    : typeof reason === 'string' && reason
-      ? reason
-      : 'The operation was aborted.'
-  return new DOMException(message, 'AbortError')
 }
 
 /**
@@ -229,7 +213,9 @@ async function executeRequestAttempt<T>(
     }
 
     try {
-      return { data: JSON.parse(rawText) as T }
+      return {
+        data: JSON.parse(rawText) as T,
+      }
     }
     catch (cause) {
       throw new ParseError(requestUrl, cause, `Invalid JSON response (${requestUrl})`)
@@ -275,10 +261,14 @@ async function request<T>(
 
   const maxRetries = Math.max(
     0,
-    options.retries ?? (method === 'GET' ? DEFAULTS.GET_RETRIES : 0),
+    options.retries ?? (method === 'GET'
+      ? DEFAULTS.GET_RETRIES
+      : 0),
   )
 
-  const requestUrl = params ? buildURL(url, params) : url
+  const requestUrl = params
+    ? buildURL(url, params)
+    : url
   const init: RequestInit = {
     method,
     headers,

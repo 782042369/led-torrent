@@ -1,9 +1,5 @@
-/*
- * @Author: yanghongxuan
- * @Date: 2023-11-01 15:56:38
- * @LastEditors: yanghongxuan
- * @LastEditTime: 2026-12-20 00:00:00
- * @Description: URL 与分页参数工具函数（纯函数，可测）
+/**
+ * URL 与分页参数工具函数（纯函数，可测）
  */
 
 function getFallbackOrigin(): string {

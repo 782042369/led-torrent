@@ -1,5 +1,11 @@
 # LED Torrent（一键领种、弃种）
 
+[![CI](https://github.com/782042369/led-torrent/actions/workflows/ci.yml/badge.svg)](https://github.com/782042369/led-torrent/actions/workflows/ci.yml)
+[![Latest Release](https://img.shields.io/github/v/release/782042369/led-torrent)](https://github.com/782042369/led-torrent/releases/latest)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+[![TypeScript](https://img.shields.io/badge/TypeScript-6.0-3178C6?logo=typescript&logoColor=white)](https://www.typescriptlang.org/)
+[![Vitest](https://img.shields.io/badge/Tested%20with-Vitest-6E9F18?logo=vitest&logoColor=white)](https://vitest.dev/)
+
 为多个 PT（Private Tracker）站点提供**一键领种**与**安全弃种**功能的浏览器用户脚本（TypeScript + Vite + vite-plugin-monkey，零运行时依赖）。
 
 ## 核心特性
@@ -10,7 +16,7 @@
 - **可取消任务（AbortController）**：扫描分页、限流等待与 HTTP 请求全链路透传 `AbortSignal`，运行中可随时点击「停止」中止任务并清理定时器。
 - **面板内二次确认与失败中止保护**：弃种流程采用面板内确认卡片（`role="alertdialog"`，危险操作默认聚焦「取消」，支持 `Esc` 关闭）进行**双重确认**；若扫描做种列表时任意一页请求异常，立即中止弃种，严防误弃正在做种的种子。
 - **安全与可靠请求**：统一校验 `response.ok`、同源 URL 校验（`assertSameOriginUrl`）、显式 `responseType` 解析、类型化错误（`HttpError` / `TimeoutError` / `ParseError`）以及仅针对幂等 GET 的有限次指数退避重试。
-- **自动化测试**：基于 Vitest + happy-dom 建立单元与集成测试体系，覆盖核心层、工具层与 Shadow DOM UI 组件，并通过 GitHub Actions 执行 CI 校验。
+- **自动化测试**：基于 Vitest + happy-dom 建立单元与集成测试体系，覆盖核心层、适配器层、路由层、工具层与 Shadow DOM UI 组件，并通过 GitHub Actions 执行 CI 校验。
 
 ## 支持站点
 
@@ -47,7 +53,7 @@
 
 ## 开发与质量检查
 
-本项目使用 `pnpm`（`packageManager: pnpm@10.33.4`）管理依赖，推荐 Node.js 24+。
+本项目使用 `pnpm`（`packageManager: pnpm@10.33.4`）管理依赖，推荐 Node.js `24`（见 `.nvmrc`）。
 
 ```bash
 # 安装依赖
@@ -62,7 +68,7 @@ pnpm build
 # TypeScript 类型检查（同时检查 tsconfig.json 与 tsconfig.node.json）
 pnpm typecheck
 
-# ESLint 与格式检查（含 Prettier SCSS/JSON 等格式校验）
+# ESLint 与格式检查（含 Prettier SCSS/JSON/YAML 等格式校验）
 pnpm lint
 
 # 自动修复 Lint 与格式问题
@@ -82,26 +88,54 @@ pnpm check
 
 ```text
 led-torrent/
-├── .github/workflows/          # CI（类型/Lint/测试/构建）与 semantic-release 发布工作流
+├── .github/
+│   ├── ISSUE_TEMPLATE/         # Bug / 功能建议 / 新增站点适配 Issue 表单
+│   ├── PULL_REQUEST_TEMPLATE.md
+│   ├── dependabot.yml          # 每周依赖与 Actions 更新配置
+│   └── workflows/              # CI（类型/Lint/测试/构建）与 semantic-release 发布
+├── docs/
+│   ├── architecture.md         # 分层架构、Shadow DOM 隔离与防回归约束
+│   ├── api.md                  # 核心层 API、请求封装与并发控制文档
+│   └── site-adapter-guide.md   # 新增 PT 站点适配器实战教程
 ├── dist/                       # 构建输出（led-torrent.user.js）
 ├── src/
 │   ├── main.ts                 # 应用入口（readyState 安全启动与顶层异常捕获）
 │   ├── vite-env.d.ts           # Vite 环境与 ?inline 模块类型声明
-│   ├── router/                 # 精确 URL 路由配置、分发与领种/弃种编排
+│   ├── router/                 # 精确路由（routes）、设置存储（settings-store）、流程编排（flows）
 │   ├── adapters/               # 站点适配器基类与实现（common / pter / springsunday）
-│   ├── core/                   # 基础设施（api / request / errors / concurrent / constants / types）
-│   ├── ui/                     # Shadow DOM 面板组件（UIManager / UICreator / ButtonAnimator / types）
-│   ├── utils/                  # 纯工具函数（url / dom / format）
-│   └── styles/                 # Dart Sass 模块化样式（_variables / animations / components）
+│   ├── core/                   # 基础设施（api / request / errors / constants / types / concurrent/）
+│   ├── ui/                     # Shadow DOM 面板（types / settings / animator / panel-builder / manager）
+│   ├── utils/                  # 纯工具函数与跨站存储（url / dom / format / storage）
+│   └── styles/                 # Dart Sass 模块化样式（_variables / animations / components/）
 ├── tests/                      # Vitest + happy-dom 单元与集成测试
-├── API.md                      # 核心层 API、请求与并发控制文档
-├── CLAUDE.md                   # 项目架构与 AI 协作上下文文档
+├── .editorconfig               # 统一编辑器编码与缩进规范
+├── .nvmrc                      # 推荐 Node.js 版本
+├── CHANGELOG.md                # 自动生成的版本更新日志
+├── CODE_OF_CONDUCT.md          # 社区行为准则
+├── CONTRIBUTING.md             # 参与贡献与提交规范
+├── LICENSE                     # MIT 开源协议
+├── SECURITY.md                 # 安全策略与漏洞披露指引
 ├── vite.config.ts              # Vite 与 vite-plugin-monkey 配置
 ├── vitest.config.ts            # Vitest 测试与覆盖率配置
 ├── tsconfig.json               # 应用与测试 TypeScript 严格配置
 └── tsconfig.node.json          # Node/配置文件 TypeScript 配置
 ```
 
+## 文档导航
+
+- [架构设计说明](docs/architecture.md)
+- [核心层 API 文档](docs/api.md)
+- [新增 PT 站点适配器指南](docs/site-adapter-guide.md)
+- [版本更新日志](CHANGELOG.md)
+
+## 参与贡献
+
+欢迎提交 Issue 与 Pull Request！请先阅读 [CONTRIBUTING.md](CONTRIBUTING.md) 了解开发环境、提交规范（Conventional Commits）与 PR 检查清单，并遵守 [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md)。
+
+## 安全策略
+
+若发现潜在安全问题或高危漏洞，请勿在公开 Issue 中披露细节，请参考 [SECURITY.md](SECURITY.md) 通过私密通道报告。
+
 ## 开源协议
 
-本项目基于 [MIT License](https://opensource.org/licenses/MIT) 协议开源。
+本项目基于 [MIT License](LICENSE) 协议开源。

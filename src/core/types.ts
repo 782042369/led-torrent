@@ -1,9 +1,5 @@
-/*
- * @Author: yanghongxuan
- * @Date: 2023-11-01 16:02:41
- * @LastEditors: yanghongxuan
- * @LastEditTime: 2026-12-20 00:00:00
- * @Description: 核心类型定义 - 统一管理所有核心数据结构与选项类型
+/**
+ * 核心类型定义 - 统一管理所有核心数据结构与选项类型
  */
 
 /** 种子数据ID列表类型定义 */

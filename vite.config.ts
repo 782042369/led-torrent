@@ -1,15 +1,11 @@
-/*
- * @Author: yanghongxuan
- * @Date: 2023-11-03 14:45:13
- * @LastEditors: yanghongxuan
- * @LastEditTime: 2025-02-20 13:54:08
- * @Description:
+/**
+ * Vite 与 vite-plugin-monkey 构建配置
  */
 import { resolve } from 'node:path'
 import { defineConfig } from 'vite'
 import monkey from 'vite-plugin-monkey'
 
-import { version } from './package.json'
+import pkg from './package.json' with { type: 'json' }
 
 const INLINE_ICON = 'data:image/svg+xml,%3Csvg xmlns=%27http://www.w3.org/2000/svg%27 viewBox=%270 0 64 64%27%3E%3Crect width=%2764%27 height=%2764%27 rx=%2714%27 fill=%27%23ff0081%27/%3E%3Cpath d=%27M32 14v24m0 0-10-10m10 10 10-10M18 48h28%27 stroke=%27%23fff%27 stroke-width=%275%27 stroke-linecap=%27round%27 stroke-linejoin=%27round%27 fill=%27none%27/%3E%3C/svg%3E'
 
@@ -27,9 +23,14 @@ export default defineConfig({
           '*://pterclub.net/getusertorrentlist.php*',
           '*://pterclub.com/getusertorrentlist.php*',
         ],
-        version,
+        version: pkg.version,
         name: '一键领种、弃种',
         author: 'waibuzheng',
+        license: 'MIT',
+        homepageURL: 'https://github.com/782042369/led-torrent',
+        supportURL: 'https://github.com/782042369/led-torrent/issues',
+        downloadURL: 'https://github.com/782042369/led-torrent/raw/main/dist/led-torrent.user.js',
+        updateURL: 'https://github.com/782042369/led-torrent/raw/main/dist/led-torrent.user.js',
         grant: [
           'GM_getValue',
           'GM_setValue',
@@ -47,7 +48,7 @@ export default defineConfig({
   ],
   resolve: {
     alias: {
-      '@': resolve(__dirname, 'src'),
+      '@': resolve(import.meta.dirname, 'src'),
     },
   },
 })

@@ -21,7 +21,12 @@ describe('getvl', () => {
     expect(getvl('missing', search)).toBe('')
   })
 
-  it.each(['toString', 'constructor', '__proto__', 'hasOwnProperty'])(
+  it.each([
+    'toString',
+    'constructor',
+    '__proto__',
+    'hasOwnProperty',
+  ])(
     '对原型链属性名 %s 安全返回空串',
     (key) => {
       expect(getvl(key, '?id=1')).toBe('')
@@ -35,7 +40,16 @@ describe('isValidNumericId', () => {
     expect(isValidNumericId('123456')).toBe(true)
   })
 
-  it.each(['', '-1', '12a', 'abc', ' 12', '12 ', '1.5', '1 2'])(
+  it.each([
+    '',
+    '-1',
+    '12a',
+    'abc',
+    ' 12',
+    '12 ',
+    '1.5',
+    '1 2',
+  ])(
     '拒绝非法 ID (%s)',
     (value) => {
       expect(isValidNumericId(value)).toBe(false)

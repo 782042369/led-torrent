@@ -65,7 +65,9 @@ function userscriptMatchToRegExp(pattern: string): RegExp {
   }
   const [, scheme, host, path] = match
   const escapeRegex = (s: string) => s.replace(/[.+?^${}()|[\]\\]/g, '\\$&')
-  const schemeRe = scheme === '*' ? 'https?' : escapeRegex(scheme)
+  const schemeRe = scheme === '*'
+    ? 'https?'
+    : escapeRegex(scheme)
   const hostRe = host === '*'
     ? '[^/]+'
     : host.startsWith('*.')
@@ -611,7 +613,9 @@ describe('router - initApp 端到端集成测试', () => {
         GM_registerMenuCommand?: (caption: string, onClick: () => void) => void
       }
       g.GM_getValue = <T>(key: string, fallback?: T): T => (
-        gmStore.has(key) ? gmStore.get(key) as T : fallback as T
+        gmStore.has(key)
+          ? gmStore.get(key) as T
+          : fallback as T
       )
       g.GM_setValue = (key: string, value: unknown) => {
         const oldVal = gmStore.get(key)

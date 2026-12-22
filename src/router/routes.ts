@@ -1,9 +1,5 @@
-/*
- * @Author: yanghongxuan
- * @Date: 2026-01-14 23:50:00
- * @LastEditors: yanghongxuan
- * @LastEditTime: 2026-12-20 00:00:00
- * @Description: 路由配置与纯函数匹配工具 - 基于 URL hostname/pathname 精确匹配
+/**
+ * 路由配置与纯函数匹配工具 - 基于 URL hostname/pathname 精确匹配
  */
 
 import { SITE_DOMAINS } from '@/core'
@@ -97,7 +93,9 @@ function parseHttpUrl(href: string): URL | null {
 
 function normalizePathname(pathname: string): string {
   const lower = pathname.toLowerCase()
-  return lower.length > 1 ? lower.replace(/\/+$/, '') : lower
+  return lower.length > 1
+    ? lower.replace(/\/+$/, '')
+    : lower
 }
 
 function matchesHostname(hostname: string, allowedHosts: readonly string[]): boolean {

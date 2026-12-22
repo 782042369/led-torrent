@@ -1,0 +1,218 @@
+/*
+ * Shadow DOM 宿主隔离、面板容器布局、标题栏与响应式样式
+ */
+
+@use '../variables' as *;
+
+:host {
+  all: initial;
+  position: fixed;
+  top: 80px;
+  left: 20px;
+  z-index: $z-host;
+  display: block;
+  font-family: $font-family-base;
+  font-size: 13px;
+  line-height: 1.5;
+  color: $text-primary;
+  color-scheme: dark;
+  box-sizing: border-box;
+}
+
+:host([hidden]) {
+  display: none;
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+[hidden] {
+  display: none !important;
+}
+
+.lt-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  width: 252px;
+  max-width: calc(100vw - 32px);
+  max-height: calc(100vh - 96px);
+  padding: 9px;
+  overflow: hidden;
+  background: $surface-panel;
+  border: 1px solid $border-subtle;
+  border-radius: $radius-xl;
+  box-shadow: $shadow-panel;
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  color: $text-primary;
+  text-align: left;
+  opacity: var(--lt-idle-opacity, 1);
+  transition: opacity $transition-normal ease;
+
+  &[data-hover-restore='true']:hover:not([data-preview-opacity='true']),
+  &[data-hover-restore='true']:focus-within:not([data-preview-opacity='true']),
+  &[data-confirming='true'] {
+    opacity: 1;
+  }
+
+  &[data-size='mini'] {
+    width: 224px;
+    padding: 8px;
+    gap: 6px;
+  }
+
+  &[data-size='normal'] {
+    width: 288px;
+    padding: 11px;
+    gap: 9px;
+  }
+
+  &--collapsed {
+    width: auto !important;
+    max-width: calc(100vw - 32px);
+    padding: 4px 8px !important;
+    gap: 0 !important;
+    border-radius: $radius-pill;
+
+    .lt-title {
+      max-width: 84px;
+      font-size: 12px;
+    }
+
+    .lt-icon-btn:not([data-action='collapse']) {
+      display: none;
+    }
+
+    .lt-body {
+      display: none;
+    }
+
+    &[data-size='mini'] {
+      padding: 4px 7px !important;
+
+      .lt-title {
+        display: none;
+      }
+
+      .lt-title-group {
+        flex: 0 0 auto;
+        gap: 6px;
+      }
+    }
+  }
+}
+
+.lt-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+}
+
+.lt-title-group {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  flex: 1;
+}
+
+.lt-status-dot {
+  flex: 0 0 auto;
+  width: 8px;
+  height: 8px;
+  border-radius: $radius-pill;
+  background: $color-muted;
+  box-shadow: 0 0 0 2px rgba(148, 163, 184, 0.2);
+  transition:
+    background-color $transition-normal ease,
+    box-shadow $transition-normal ease;
+}
+
+.lt-panel[data-status='loading'] .lt-status-dot,
+.lt-panel[data-status='running'] .lt-status-dot {
+  background: $color-info;
+  box-shadow: 0 0 0 2px rgba(56, 189, 248, 0.28);
+  animation: lt-pulse 1.4s ease-in-out infinite;
+}
+
+.lt-panel[data-status='cancelling'] .lt-status-dot,
+.lt-panel[data-status='cancelled'] .lt-status-dot {
+  background: $color-warning;
+  box-shadow: 0 0 0 2px rgba(234, 179, 8, 0.28);
+}
+
+.lt-panel[data-status='cancelling'] .lt-status-dot {
+  animation: lt-pulse 1s ease-in-out infinite;
+}
+
+.lt-panel[data-status='success'] .lt-status-dot {
+  background: $color-success;
+  box-shadow: 0 0 0 2px rgba(34, 197, 94, 0.28);
+}
+
+.lt-panel[data-status='error'] .lt-status-dot {
+  background: $color-error;
+  box-shadow: 0 0 0 2px rgba(239, 68, 68, 0.28);
+}
+
+.lt-title {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.3;
+  color: $text-primary;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.lt-header-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: 0 0 auto;
+}
+
+.lt-body {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-height: 0;
+  flex: 1;
+  overflow: hidden;
+}
+
+.lt-actions {
+  display: flex;
+  align-items: stretch;
+  gap: 8px;
+}
+
+@media (max-width: 480px) {
+  :host {
+    top: 16px;
+    left: 16px;
+  }
+
+  .lt-panel {
+    width: calc(100vw - 32px);
+    max-height: calc(100vh - 32px);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .lt-panel,
+  .lt-panel *,
+  .lt-panel *::before,
+  .lt-panel *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}

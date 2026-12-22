@@ -1,8 +1,10 @@
 /*
- * @Description: LED Torrent 主样式入口（Dart Sass 模块语法，单次输出去重）
+ * LED Torrent 主样式入口（Dart Sass 模块语法，单次输出去重）
  */
 
 @use 'animations';
-@use 'components/container';
+@use 'components/panel';
+@use 'components/settings';
+@use 'components/feedback';
 @use 'components/message-list';
 @use 'components/button';

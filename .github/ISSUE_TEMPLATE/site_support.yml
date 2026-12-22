@@ -1,0 +1,37 @@
+name: 新增站点适配申请
+description: 申请为新的 PT 站点增加一键领种或弃种支持
+title: '[Site]: '
+labels: [enhancement]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        请勿粘贴包含 Cookie、Passkey 或私密数据的完整请求头。脱敏后的 DOM 片段与接口参数即可。
+  - type: input
+    id: site-name
+    attributes:
+      label: 站点名称与架构类型
+      placeholder: 例如 ExamplePT（NexusPHP / Unit3D / 自研）
+    validations:
+      required: true
+  - type: input
+    id: site-domain
+    attributes:
+      label: 站点域名与相关页面路径
+      placeholder: 例如 example.org（/userdetails.php、/getusertorrentlist.php）
+    validations:
+      required: true
+  - type: textarea
+    id: api-details
+    attributes:
+      label: 做种列表与领种/弃种接口及 DOM 特征
+      description: 请提供分页 URL 参数、关键按钮 HTML 片段以及认领/弃种请求参数
+      render: html
+    validations:
+      required: true
+  - type: checkboxes
+    id: willing-to-test
+    attributes:
+      label: 协助测试
+      options:
+        - label: 我愿意在适配完成后协助验证该站点的实际运行效果

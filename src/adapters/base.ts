@@ -1,15 +1,13 @@
-/*
- * @Author: yanghongxuan
- * @Date: 2026-01-14 23:10:00
- * @LastEditors: yanghongxuan
- * @LastEditTime: 2026-12-20 00:00:00
- * @Description: 站点适配器基类与公共契约 - 统一分页加载与并发限流批量执行
+/**
+ * 站点适配器基类与公共契约 - 统一分页加载与并发限流批量执行
  */
 
 import type { SpeedMode } from '@/core'
 import type { IUIManager } from '@/ui'
 
-import { BatchTaskExecutor, DEFAULTS, getErrorMessage, isAbortError, SPEED_PROFILES } from '@/core'
+import { BatchTaskExecutor, DEFAULTS, getErrorMessage, isAbortError, SPEED_PROFILES, throwIfAborted } from '@/core'
+
+export { throwIfAborted }
 
 /**
  * 分页加载选项
@@ -61,25 +59,6 @@ export interface ISiteAdapter {
     ui: IUIManager,
     options?: BatchExecutionOptions,
   ) => Promise<BatchExecutionSummary>
-}
-
-/**
- * 若 signal 已中止则抛出标准 AbortError
- */
-export function throwIfAborted(signal?: AbortSignal): void {
-  if (!signal?.aborted) {
-    return
-  }
-  const reason: unknown = signal.reason
-  if (typeof DOMException !== 'undefined' && reason instanceof DOMException && reason.name === 'AbortError') {
-    throw reason
-  }
-  const message = reason instanceof Error && reason.message
-    ? reason.message
-    : typeof reason === 'string' && reason
-      ? reason
-      : 'The operation was aborted.'
-  throw new DOMException(message, 'AbortError')
 }
 
 /**
@@ -223,7 +202,9 @@ export abstract class BaseSiteAdapter implements ISiteAdapter {
         ui.flush()
       },
       onRecover: ({ multiplier }) => {
-        const suffix = multiplier <= 1 ? '已恢复至目标节奏' : `当前倍率 ×${multiplier}`
+        const suffix = multiplier <= 1
+          ? '已恢复至目标节奏'
+          : `当前倍率 ×${multiplier}`
         ui.addMessage(`站点响应恢复正常，${suffix}`, 'info')
         ui.flush()
       },

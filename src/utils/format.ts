@@ -1,9 +1,5 @@
-/*
- * @Author: yanghongxuan
- * @Date: 2023-11-01 15:56:38
- * @LastEditors: yanghongxuan
- * @LastEditTime: 2026-12-20 00:00:00
- * @Description: 格式化与安全转义工具函数
+/**
+ * 格式化与安全转义工具函数
  */
 
 const HTML_ESCAPE_MAP: Record<string, string> = {

@@ -42,7 +42,9 @@ function resolveGMGetValue(): GMGetValueFn | undefined {
     return GM_getValue
   }
   const candidate = getGMGlobal().GM_getValue
-  return typeof candidate === 'function' ? candidate : undefined
+  return typeof candidate === 'function'
+    ? candidate
+    : undefined
 }
 
 function resolveGMSetValue(): GMSetValueFn | undefined {
@@ -50,7 +52,9 @@ function resolveGMSetValue(): GMSetValueFn | undefined {
     return GM_setValue
   }
   const candidate = getGMGlobal().GM_setValue
-  return typeof candidate === 'function' ? candidate : undefined
+  return typeof candidate === 'function'
+    ? candidate
+    : undefined
 }
 
 function resolveGMAddListener(): GMAddListenerFn | undefined {
@@ -58,7 +62,9 @@ function resolveGMAddListener(): GMAddListenerFn | undefined {
     return GM_addValueChangeListener
   }
   const candidate = getGMGlobal().GM_addValueChangeListener
-  return typeof candidate === 'function' ? candidate : undefined
+  return typeof candidate === 'function'
+    ? candidate
+    : undefined
 }
 
 function resolveGMRemoveListener(): GMRemoveListenerFn | undefined {
@@ -66,7 +72,9 @@ function resolveGMRemoveListener(): GMRemoveListenerFn | undefined {
     return GM_removeValueChangeListener
   }
   const candidate = getGMGlobal().GM_removeValueChangeListener
-  return typeof candidate === 'function' ? candidate : undefined
+  return typeof candidate === 'function'
+    ? candidate
+    : undefined
 }
 
 function resolveGMRegisterMenu(): GMRegisterMenuFn | undefined {
@@ -74,7 +82,9 @@ function resolveGMRegisterMenu(): GMRegisterMenuFn | undefined {
     return GM_registerMenuCommand
   }
   const candidate = getGMGlobal().GM_registerMenuCommand
-  return typeof candidate === 'function' ? candidate : undefined
+  return typeof candidate === 'function'
+    ? candidate
+    : undefined
 }
 
 function readLocalStorage<T>(key: string): { found: boolean, value?: T } {
@@ -84,7 +94,10 @@ function readLocalStorage<T>(key: string): { found: boolean, value?: T } {
       return { found: false }
     }
     try {
-      return { found: true, value: JSON.parse(raw) as T }
+      return {
+        found: true,
+        value: JSON.parse(raw) as T,
+      }
     }
     catch {
       return { found: true, value: raw as unknown as T }
@@ -115,7 +128,9 @@ export function getPersistedValue<T>(key: string, defaultValue: T): T {
   }
 
   const local = readLocalStorage<T>(key)
-  return local.found && local.value !== undefined ? local.value : defaultValue
+  return local.found && local.value !== undefined
+    ? local.value
+    : defaultValue
 }
 
 /**
@@ -136,7 +151,9 @@ export function setPersistedValue<T>(key: string, value: T): void {
   }
 
   try {
-    const serialized = typeof value === 'string' ? value : JSON.stringify(value)
+    const serialized = typeof value === 'string'
+      ? value
+      : JSON.stringify(value)
     globalThis.localStorage?.setItem(key, serialized)
   }
   catch {
